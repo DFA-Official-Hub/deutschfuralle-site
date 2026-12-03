@@ -50,6 +50,8 @@ TITLES = {  # title, meta description (audit 2026-11-04, lightly edited)
    'Ausbildung in Germany for Pakistani students: visa requirements, why B1 German is the usual minimum, when B2 helps, and a realistic timeline from zero.'),
  'blog/german-course-fees-pakistan.html': ('German Language Course Fees in Pakistan 2026: A1 to B2',
    "What a German course costs in Pakistan in 2026: DFA's A1 to B2 fees, what drives the price, how to save and how to choose your level."),
+ 'blog/how-long-to-learn-german-b1.html': ('How Long to Get German B1? A Realistic Plan from Zero',
+   'How long does it take to learn German to B1 from zero? Official hour ranges, month-by-month plans for full-time and part-time learners, and B1 vs B2.'),
  'german-b1-course.html': ('German B1 Course in Pakistan (Online) | Deutsch Für Alle',
    'Live online German B1 course on Zoom: 2 months, Rs. 40,000, Monday to Friday, four daily time slots. Admissions are open. Book a free demo class.'),
  'german-for-kids.html': ('Online German Classes for Kids (Ages 12-16) | DFA',
