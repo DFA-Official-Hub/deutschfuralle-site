@@ -82,7 +82,10 @@ Deno.test("B2: pro_students returns masked rows only; pro_reveal logs who looked
     return { data: null };
   });
   const r = await (await handlePro(db, { action: "pro_students", filter: "all", page: 0, size: 25 }, staff, "staff", ctx))!.json();
-  assertEquals(r.rows[0].email, "a•••@b•••.com"); assertFalse("student_info" in r.rows[0]); assertFalse("receipt_file" in r.pays[0]); assertEquals(r.flags.staff_payments, false);
+  assertEquals(r.rows[0].email, "a•••@b•••.com"); assertFalse("student_info" in r.rows[0]); assertEquals(r.pays, [], "R5: no payments without money access"); assertEquals(r.flags.staff_payments, false);
+  // R5: staff who record payments get payment rows, still without the receipt file path
+  const rp = await (await handlePro(db, { action: "pro_students", filter: "all", page: 0, size: 25 }, staff, "staff", { ...ctx, perms: { ...emptyPerms(), view_students: true, record_payments: true } }))!.json();
+  assertFalse("receipt_file" in rp.pays[0]); assertEquals(rp.flags.staff_payments, true);
   const sel = db.calls.find((c) => c.table === "enrollments")!; assertEquals(sel.args[0], STAFF_ENR_COLS);
   const v = await (await handlePro(db, { action: "pro_reveal", id: 1, field: "phone" }, staff, "staff", ctx))!.json();
   assertEquals(v.value, "03001234567");

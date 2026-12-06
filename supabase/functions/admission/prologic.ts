@@ -276,6 +276,35 @@ export function staffRow(e: any) {
   o.docs_error = e.docs_error ? STAFF_DOC_ERR : null;
   return o;
 }
+/* ---- money gate (R5): fees, payments, balances, dues and refunds -----------------------------------------
+ * Admins, and staff with record_payments OR discounts_refunds, see money. Everyone else (Teacher, view-only
+ * staff) gets responses WITHOUT these fields (omitted, not blanked), so nothing reaches the browser. No new flag. */
+export function canSeeMoney(role: string | null | undefined, perms?: StaffPerms | null): boolean {
+  if (role === "admin") return true;
+  if (role !== "staff" || !perms || perms.disabled) return false;
+  return !!(perms.record_payments || perms.discounts_refunds);
+}
+/** Enrollment columns that are money: the fee, what was paid, the balance, the due date, the plan and the reminder stage. */
+export const MONEY_ENR_FIELDS = ["fee_total", "amount_paid", "balance_due", "due_date", "installment_plan", "payment_plan", "reminder_stage"] as const;
+/** List filters / sorts that would reveal who owes money. Refused (filter) or ignored (sort) without money access. */
+export const MONEY_FILTERS = new Set(["fee pending", "overdue"]);
+export const MONEY_SORTS = new Set(["due_date.asc", "balance_due.desc"]);
+export function stripMoney<T extends Record<string, any>>(row: T): T {
+  const o: Record<string, any> = { ...row };
+  for (const k of MONEY_ENR_FIELDS) delete o[k];
+  return o as T;
+}
+/** Dashboard for staff without money access: only the head counts (no totals, months, methods, overdue/soon lists). */
+export function dashboardNoMoney(out: { pending: number; active: number; new_month: number }) {
+  return { money: false, pending: out.pending, active: out.active, new_month: out.new_month };
+}
+/** Reminder rows without money: no balance, no due date, no stage. */
+export function reminderRowNoMoney<T extends Record<string, any>>(r: T): T {
+  const o: Record<string, any> = { ...r }; delete o.balance; delete o.due; delete o.stage; delete o.next; return o as T;
+}
+/** Activity rows about money (payments, activations, corrections, discounts, refunds, plans) are left out without money access. */
+export const MONEY_ACTIVITY = /^(record_payment|payment|activate|adjust|set_plan|set_due|refund|discount)/;
+export function isMoneyActivity(action: unknown): boolean { return MONEY_ACTIVITY.test(String(action || "")); }
 export function staffPay(p: any) {
   const o: any = {}; for (const k of STAFF_PAY_COLS.split(",")) o[k] = p[k] ?? null;
   if (o.proof_url && !/^https:\/\/drive\.google\.com\//.test(String(o.proof_url))) o.proof_url = null;

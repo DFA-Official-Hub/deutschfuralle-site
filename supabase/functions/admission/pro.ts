@@ -1,6 +1,6 @@
 // Admin portal upgrade (WD-3): actions behind the "pro_" prefix, plus the activity log writer used by index.ts.
 // Every caller is already signed in, confirmed and admin/staff (index.ts checks that and allowed() before calling).
-import { cleanRef, applyDiscount, undoDiscount, planDue, parseOffsets, offsetsError, nextReminder, isPaused, proofPath, proofPathOk, PROOF_TYPES, PROOF_MAX, dashboard, staffRow, staffPay, addStudentRow, searchOr, confirmOk, sameJson, STAFF_MAIL_ERR, STAFF_ENR_COLS, STAFF_PAY_COLS, allowed, denyMessage, batchLabel, PERM_KEYS, STAFF_PRESETS, applyPreset, parsePerms, emptyPerms, type Role, type StaffPerms } from "./prologic.ts";
+import { cleanRef, applyDiscount, undoDiscount, planDue, parseOffsets, offsetsError, nextReminder, isPaused, proofPath, proofPathOk, PROOF_TYPES, PROOF_MAX, dashboard, staffRow, staffPay, canSeeMoney, stripMoney, MONEY_FILTERS, MONEY_SORTS, dashboardNoMoney, reminderRowNoMoney, isMoneyActivity, addStudentRow, searchOr, confirmOk, sameJson, STAFF_MAIL_ERR, STAFF_ENR_COLS, STAFF_PAY_COLS, allowed, denyMessage, batchLabel, PERM_KEYS, STAFF_PRESETS, applyPreset, parsePerms, emptyPerms, type Role, type StaffPerms } from "./prologic.ts";
 import { method as payMethod, type Inst } from "./plan.ts";
 import { testConfirmOk, testConfirmWord, expectSidOk, actorLabel, activityKind, proofBytesOk, PROOF_MIN, adjustmentMail, inviteLink, staffInviteMail, FIXED_ERR, INVITE_RESEND_MS } from "./prologic.ts";
 import { SITE } from "./templates.ts";
@@ -68,6 +68,13 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
   if (a === "pro_dashboard") {
     if (role === "staff" && !allowed("staff", "pro_dashboard", ctx.perms)) return json({ error: denyMessage("pro_dashboard", ctx.perms) }, 403);
     const t = ctx.today(), [y, m] = t.split("-").map(Number), from = new Date(Date.UTC(y, m - 7, 1)).toISOString().slice(0, 10);
+    if (!canSeeMoney(role, ctx.perms)) {
+      // R5 money gate: no fee, payment or refund data is even read; only the head counts go back.
+      const [enr0, tests0] = await Promise.all([db.from("enrollments").select("id,status,created_at").limit(5000), testIds(db)]);
+      if (enr0.error) return fail(json, a, uid, null, enr0.error, "load");
+      const o0 = dashboard({ today: t, enr: (enr0.data || []).map((e: any) => ({ ...e, fee_total: null, amount_paid: 0, balance_due: null, due_date: null })), pays: [], adjs: [], testIds: tests0 });
+      return json({ ok: true, today: t, ...dashboardNoMoney(o0), tests: tests0.size });
+    }
     const [enr, pays, adjs, tests] = await Promise.all([
       db.from("enrollments").select("id,full_name,student_id,batch_code,phone,email,status,fee_total,amount_paid,balance_due,due_date,created_at,installment_plan").limit(5000),
       db.from("payments").select("*").gte("paid_on", from).limit(20000),
@@ -78,7 +85,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const out = dashboard({ today: t, enr: enr.data || [], pays: pays.data || [], adjs: adjs.data || [], testIds: tests });
     const by = new Map((enr.data || []).map((e: any) => [e.id, e]));
     const pick = (e: any) => ({ id: e.id, name: e.full_name, student_id: e.student_id, batch: e.batch_code, balance: e.balance_due, due: e.due_date, has_phone: !!e.phone, plan: e.installment_plan });
-    return json({ ok: true, today: t, ...out, overdue: out.overdue.map((x) => ({ ...pick(by.get(x.id)), days: x.days })), soon: out.soon.map((x) => pick(by.get(x.id))), tests: tests.size });
+    return json({ ok: true, today: t, ...out, overdue: out.overdue.map((x) => ({ ...pick(by.get(x.id)), days: x.days })), soon: out.soon.map((x) => pick(by.get(x.id))), tests: tests.size, money: true });
   }
 
   // ---- activity log (per student or global) -----------------------------------------------------
@@ -110,6 +117,8 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
         rows = rows.concat((au.data || []).map((h: any) => ({ id: "a" + h.id, enrollment_id: h.enrollment_id, actor_name: names.get(h.changed_by) || null, action: h.kind, summary: (lbl[h.kind] || h.kind) + ": " + (role === "admin" ? Object.keys(h.new_values || {}).map((k) => `${k} ${JSON.stringify((h.old_values || {})[k] ?? "")} → ${JSON.stringify(h.new_values[k])}`).join(", ") : Object.keys(h.new_values || {}).join(", ")).slice(0, 300) + (h.reason ? ` (${h.reason})` : ""), details: {}, created_at: h.changed_at, source: "audit" })));
       }
     }
+    // R5 money gate: payments, activations, corrections, plans, discounts and refunds are left out without money access
+    if (!canSeeMoney(role, ctx.perms)) rows = rows.filter((x: any) => !isMoneyActivity(x.action));
     rows.sort((x: any, y: any) => String(y.created_at).localeCompare(String(x.created_at)));
     rows = rows.slice(0, lim);
     const eids = [...new Set(rows.map((x: any) => x.enrollment_id).filter(Boolean))];
@@ -133,11 +142,17 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const flt = (q: any, f: string) => f === "fee pending" ? q.gt("balance_due", 0).in("status", ["active", "expired"]) : f === "overdue" ? q.gt("balance_due", 0).in("status", ["active", "expired"]).lt("due_date", t) : (f === "all" || f === "test" || !f) ? q : q.eq("status", f);
     const perms = role === "staff" ? (ctx.perms || emptyPerms()) : null;
     const flag = !!(perms && perms.record_payments);
+    const money = canSeeMoney(role, perms);
+    if (!money && MONEY_FILTERS.has(String(body.filter || ""))) return json({ error: "Fee lists are only for staff who handle payments. Ask an admin." }, 403);
     if (body.mode === "counts") {
       const c = async (f: string) => (await flt(db.from("enrollments").select("id", { count: "exact", head: true }), f)).count || 0;
-      const [all, pending, active, fee, overdue, expired, revoked] = await Promise.all(["all", "pending", "active", "fee pending", "overdue", "expired", "revoked"].map(c));
       const test = (await db.from("student_meta").select("enrollment_id", { count: "exact", head: true }).eq("is_test", true)).count || 0;
-      return json({ ok: true, counts: { all, pending, active, "fee pending": fee, overdue, expired, revoked, test } });
+      if (!money) {
+        const [all, pending, active, expired, revoked] = await Promise.all(["all", "pending", "active", "expired", "revoked"].map(c));
+        return json({ ok: true, counts: { all, pending, active, expired, revoked, test }, money: false });
+      }
+      const [all, pending, active, fee, overdue, expired, revoked] = await Promise.all(["all", "pending", "active", "fee pending", "overdue", "expired", "revoked"].map(c));
+      return json({ ok: true, counts: { all, pending, active, "fee pending": fee, overdue, expired, revoked, test }, money: true });
     }
     if (body.mode === "batch_counts") {
       const r = (await db.from("enrollments").select("batch_id").not("batch_id", "is", null).neq("status", "revoked").limit(10000)).data || [];
@@ -149,7 +164,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     let ids: number[] | null = null;
     if (body.filter === "test" || body.tag) {
       let mq = db.from("student_meta").select("enrollment_id"); if (body.filter === "test") mq = mq.eq("is_test", true); if (body.tag) mq = mq.contains("tags", [String(body.tag).slice(0, 40)]);
-      ids = ((await mq).data || []).map((m: any) => m.enrollment_id); if (!ids!.length) return json({ ok: true, rows: [], count: 0, pays: [], flags: { staff_payments: flag, perms } });
+      ids = ((await mq).data || []).map((m: any) => m.enrollment_id); if (!ids!.length) return json({ ok: true, rows: [], count: 0, pays: [], flags: { staff_payments: flag, perms, money } });
     }
     let q = db.from("enrollments").select(STAFF_ENR_COLS, { count: "exact" }); q = flt(q, String(body.filter || "all")); if (ids) q = q.in("id", ids);
     if (Array.isArray(body.ids)) q = q.in("id", body.ids.map(Number).filter((x: number) => x > 0).slice(0, 500));
@@ -158,12 +173,13 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     if (body.batch === "none") q = q.is("batch_id", null); else if (Number(body.batch) > 0) q = q.eq("batch_id", Number(body.batch));
     if (Array.isArray(body.status) && body.status.length) q = q.in("status", body.status.map(String).slice(0, 5));
     const SORT = ["created_at.desc", "created_at.asc", "full_name.asc", "due_date.asc", "balance_due.desc"];
-    const [col, dir] = (SORT.includes(String(body.sort)) ? String(body.sort) : "created_at.desc").split(".");
+    const [col, dir] = (SORT.includes(String(body.sort)) && (money || !MONEY_SORTS.has(String(body.sort))) ? String(body.sort) : "created_at.desc").split(".");
     q = q.order(col, { ascending: dir === "asc", nullsFirst: false }); if (col !== "created_at") q = q.order("created_at", { ascending: false });
     const r = await q.range(page * size, page * size + size - 1); if (r.error) return fail(json, a, uid, null, r.error, "load");
-    const rows = (r.data || []).map(staffRow), eids = rows.map((e: any) => e.id);
-    const pays = body.pays === false || !eids.length ? [] : ((await db.from("payments").select(STAFF_PAY_COLS).in("enrollment_id", eids).order("installment_no")).data || []).map(staffPay);
-    return json({ ok: true, rows, count: r.count || 0, pays, flags: { staff_payments: flag, perms } });
+    // R5 money gate: without money access the fee columns are omitted from every row and no payments are read
+    const rows = (r.data || []).map((e: any) => money ? staffRow(e) : stripMoney(staffRow(e))), eids = rows.map((e: any) => e.id);
+    const pays = !money || body.pays === false || !eids.length ? [] : ((await db.from("payments").select(STAFF_PAY_COLS).in("enrollment_id", eids).order("installment_no")).data || []).map(staffPay);
+    return json({ ok: true, rows, count: r.count || 0, pays, flags: { staff_payments: flag, perms, money } });
   }
   if (a === "pro_reveal") {
     // one contact of one student, on click; always logged with who looked
@@ -226,10 +242,11 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const [meta, logsR] = await Promise.all([metaOf(db, ids), ids.length ? db.from("email_log").select("enrollment_id,kind,status,delivery,created_at").in("enrollment_id", ids).like("kind", "reminder%").order("created_at", { ascending: false }).limit(3000) : Promise.resolve({ data: [] })]);
     const logs = (logsR as any).data || [];
     const last = new Map<number, any>(); for (const l of logs) if (!last.has(l.enrollment_id)) last.set(l.enrollment_id, l);
-    return json({ ok: true, today: t, offsets: offs, emails, rows: rows.map((e: any) => {
+    const money = canSeeMoney(role, ctx.perms);
+    return json({ ok: true, today: t, offsets: offs, emails, money, rows: rows.map((e: any) => {
       const mt = meta.get(e.id), paused = isPaused(mt, t), nx = e.status === "active" ? nextReminder(e.due_date ? String(e.due_date).slice(0, 10) : null, e.reminder_stage || 0, t, offs) : null;
       return { id: e.id, name: e.full_name, student_id: e.student_id, balance: e.balance_due, due: e.due_date, stage: e.reminder_stage || 0, status: e.status, last: last.get(e.id) || null, next: paused || !emails ? null : nx, paused, paused_until: mt?.reminders_paused_until || null, pause_reason: mt?.pause_reason || null, test: !!mt?.is_test };
-    }) });
+    }).map((x: any) => money ? x : reminderRowNoMoney(x)) });
   }
   if (a === "pro_reminder_settings") {
     const err = offsetsError(body.offsets); if (err) return json({ error: err }, 400);

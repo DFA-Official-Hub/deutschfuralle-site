@@ -1,5 +1,7 @@
 (function(){
 var sb=DFA.sb,E=DFA.esc,app=document.getElementById('adm-app'),COURSES=[],PUB=null,ROLE='admin',PRO=null;
+/* R5 money gate: admins and staff with record_payments or discounts_refunds see fees, payments and balances. The server leaves those fields out for everyone else. */
+var MONEY=true;
 var ST={filter:'all',q:'',sort:'created_at.desc',page:0,size:25,batch:'',tag:''};
 function d(x){return x?new Date(x.length===10?x+'T00:00:00':x).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}):''}
 function today(){return new Date(Date.now()+5*3600e3).toISOString().slice(0,10)}
@@ -140,7 +142,7 @@ function openTab(t){var b=app.querySelector('.adm-tabs [data-t="'+t+'"]');if(b)b
 async function init(){var p=await DFA.profile();
  if(!p||(p.role!=='admin'&&p.role!=='staff')){app.innerHTML='<div class="ac-card"><h2>Not available</h2><p>This page is for site staff only. <a href="account.html">Go to your account</a>.</p></div>';return}
  ROLE=p.role;var PERMS=null;
- if(ROLE==='staff'){var sp=await sb.from('staff_permissions').select('*').eq('user_id',p.id).maybeSingle();PERMS=sp.data||{disabled:false};
+ if(ROLE==='staff'){var sp=await sb.from('staff_permissions').select('*').eq('user_id',p.id).maybeSingle();PERMS=sp.data||{disabled:false};MONEY=!PERMS.disabled&&!!(PERMS.record_payments||PERMS.discounts_refunds);
   if(PERMS.disabled){app.innerHTML='<div class="ac-card"><h2>Staff access is off</h2><p>An admin has switched off your staff access. If you think this is a mistake, please ask an admin. <a href="account.html">Go to your account</a>.</p></div>';return}}
  await loadCourses();
  if(window.ADMPRO)PRO=window.ADMPRO({sb:sb,E:E,T:T,lab:lab,dlg:dlg,toast:toast,pk:pk,d:d,today:today,H:H,P:P,role:ROLE,perms:PERMS,me:p.id,courses:function(){return COURSES},copts:copts,mopts:mopts,waDigits:waDigits,
@@ -242,7 +244,7 @@ var ENRSEQ=0;
 /* QA2: one card = one function, so a single card can be redrawn in place (refreshOne) after tags, batch, certificate or TEST changes. */
 function cardHtml(x,PAYS){var pend=x.status==='pending';
   var crs=pend?'<select data-c'+T('coursePend')+' aria-label="Course">'+copts(x.course_code)+'</select>'+(x.course_label&&!x.course_code?'<span class="adm-mut adm-blk">Form: '+E(x.course_label)+'</span>':''):'<span class="adm-nw">'+E((COURSES.find(function(c){return c.code===x.course_code})||{}).name||x.course_label||'–')+'</span>';
-  var L=[];if(x.invoice_no&&!pend){L.push('<a class="adm-pill" target="_blank" rel="noopener" href="doc.html?id='+x.id+'&type=admission"'+T('formPill')+'>Admission form</a>');L.push(DFA.receiptPills(x.id,PAYS[x.id],'adm-pill',x.invoice_no,x.installment_plan&&x.installment_plan.length))}
+  var L=[];if(x.invoice_no&&!pend){L.push('<a class="adm-pill" target="_blank" rel="noopener" href="doc.html?id='+x.id+'&type=admission"'+T('formPill')+'>Admission form</a>');if(MONEY)L.push(DFA.receiptPills(x.id,PAYS[x.id],'adm-pill',x.invoice_no,x.installment_plan&&x.installment_plan.length))}
   if(x.receipt_url&&/^https:\/\/drive\.google\.com\/(open\?id=|file\/d\/|uc\?(export=\w+&)?id=)[\w-]{15,}/.test(x.receipt_url))L.push('<a class="adm-pill" href="'+E(x.receipt_url)+'" target="_blank" rel="noopener"'+T('proof')+'>Payment proof</a>');
   var cert='';if(x.certificate_no){cert='<span class="adm-nw">'+E(x.certificate_no)+'</span>'+(x.certificate_revoked_at?' <b>(revoked)</b>':'')+' <a class="adm-tl" target="_blank" rel="noopener" href="verify.html?code='+encodeURIComponent(x.certificate_code||'')+'"'+T('cert')+'>Verify</a>';L.push('<a class="adm-pill" target="_blank" rel="noopener" href="doc.html?id='+x.id+'&type=cert"'+T('certPill')+'>Certificate</a>');}else if(x.certificate_hold)cert='On hold';
   var acc=pend?'<label class="adm-mut adm-nw">Start <input type="date" data-s value="'+today()+'"'+T('startPend')+'></label>':(x.start_date?'<span class="adm-nw">'+d(x.start_date)+' → '+d(x.end_date)+'</span>':'');
@@ -261,7 +263,8 @@ function cardHtml(x,PAYS){var pend=x.status==='pending';
   if(pend){feeBody=row('Plan',fee,'plan');feeBtns=bt('pay','Payment received','pay')+bt('rev','Remove','remove','outline danger')}
   else{var stat=x.fee_total?'<div class="adm-stats"><div'+T('statPaid')+'><small>Paid</small><b>'+pk(x.amount_paid)+'</b></div><div'+T('statTotal')+'><small>Total fee</small><b>'+pk(x.fee_total)+'</b></div><div class="'+(x.balance_due>0?(od2?'od':'pp'):'ok')+'"'+T('statBal')+'><small>Balance</small><b>'+pk(x.balance_due)+'</b>'+(x.balance_due>0&&x.due_date?'<small>due '+d(x.due_date)+'</small>':'')+'</div></div><div class="adm-bar2" role="progressbar" aria-label="Fee paid" aria-valuemin="0" aria-valuemax="100" aria-valuenow="'+Math.round(Math.min(100,100*(x.amount_paid||0)/x.fee_total))+'"><span style="width:'+Math.min(100,100*(x.amount_paid||0)/x.fee_total).toFixed(1)+'%"></span></div>'+(hasPlan?schedHtml(x,livePays(PAYS[x.id])):''):'';
    feeBody=(stat?'<div class="adm-r adm-full"><dd>'+stat+'</dd></div>':'')+row('Invoice No.',x.invoice_no&&'<span class="adm-nw">'+E(x.invoice_no)+'</span>','inv')+row('Payments',histHtml(PAYS[x.id],act),'hist');
-   if(x.balance_due>0)feeBtns=bt('inst','Add installment payment','inst','',' data-bal="'+x.balance_due+'"')+bt('plan',hasPlan?'Change installment plan':'Set installment plan','planEdit','outline')}
+   if(x.balance_due>0)feeBtns=bt('inst','Add installment payment','inst','',' data-bal="'+x.balance_due+'"')+bt('plan',hasPlan?'Change installment plan':'Set installment plan','planEdit','outline');
+   if(!MONEY){feeBody=row('Invoice No.',x.invoice_no&&'<span class="adm-nw">'+E(x.invoice_no)+'</span>','inv');feeBtns=''}}
   var docBody=row('Files',(L.length?'<div class="adm-links">'+L.join('')+'</div>':'')+(x.docs_error?'<span class="adm-mut adm-blk">'+E(x.docs_error)+'</span>':'')+(!L.length&&pend?'<span class="adm-mut">No receipt uploaded</span>':''),'docs')+row('Last sent',sent,'sent');
   var docBtns=x.invoice_no&&!pend?bt('resend','Resend documents','resend','outline',' data-cert="'+(x.certificate_no&&!x.certificate_revoked_at?1:0)+'" data-bal="'+(x.balance_due>0?1:0)+'"')+bt('regen','Rebuild documents','regen','outline')+(x.last_docs_sent_at?(waDigits(x.phone)||x.has_phone?bt('wa','WhatsApp student','wa','adm-wa'):bt('wacopy','WhatsApp message','wacopy','outline')):''):'';
   var certBtns=act&&!x.certificate_no?bt('cert','Issue participation certificate','certify','outline',' data-end="'+E(x.end_date||'')+'"')+bt('hold',x.certificate_hold?'Release certificate hold':'Hold certificate',x.certificate_hold?'release':'hold','outline',' data-h="'+(x.certificate_hold?0:1)+'"'):'';
@@ -269,7 +272,7 @@ function cardHtml(x,PAYS){var pend=x.status==='pending';
   var foot=x.status==='active'?'<footer class="adm-cf">'+bt('rev','Revoke','revoke','outline danger')+'</footer>':'';
   return '<article class="adm-card" data-id="'+x.id+'" data-stid="'+E(x.student_id||'')+'" data-seq="'+ENRSEQ+'" data-q=""'+E([x.full_name,x.email,x.phone,x.student_id,x.batch_code,x.invoice_no,x.certificate_no].join(' ').toLowerCase())+'">'+head+'<div class="adm-secs">'+
    sec('Student','secStudent',who,bt('info','Edit student details','info','outline'))+
-   sec(pend?'Payment':'Fees and payments',pend?'plan':'fee',feeBody,feeBtns,'adm-sec-fee')+
+   (!MONEY&&!pend?sec('Invoice','inv',feeBody,''):sec(pend?'Payment':'Fees and payments',pend?'plan':'fee',feeBody,feeBtns,'adm-sec-fee'))+
    (pend&&!L.length?'':sec('Documents','docs',docBody,docBtns))+
    (pend?'':sec('Certificate','cert',row('Number',cert,'cert'),certBtns))+'</div>'+foot+'</article>'}
 function wireCards(B,rows,PAYS,filter){B.querySelectorAll('[data-plan]').forEach(function(p){var card=p.closest('.adm-card'),dd=p.closest('dd'),pw=dd.querySelector('[data-pw]'),cs=card.querySelector('[data-c]'),ss=card.querySelector('[data-s]'),ed=null;
