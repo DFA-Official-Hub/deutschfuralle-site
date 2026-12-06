@@ -46,5 +46,5 @@ assert.ok(/g\.close\(\);toast\('Attendance saved for '\+b\.code\+' on '\+d\(date
   assert.ok(/inv\('pro_staff_presets'\)/.test(pro) && !/'see_contacts','edit_student_info','add_students','record_payments'/.test(pro), 'preset values come from the server'); }
 
 // cache versions
-assert.ok(html.includes('dfa-admin-pro.css?v=7') && html.includes('dfa-admin-pro.js?v=9') && html.includes('dfa-admin.js?v=56') && html.includes('dfa-auth.js?v=47'));
+assert.ok(html.includes('dfa-admin-pro.css?v=7') && html.includes('dfa-admin-pro.js?v=11') && html.includes('dfa-admin.js?v=57') && html.includes('dfa-auth.js?v=47'));
 console.log('admin-qa3-ui: all checks passed');

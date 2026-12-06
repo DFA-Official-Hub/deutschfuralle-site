@@ -38,3 +38,14 @@ wait
 F=$($P -c "select fee_total from public.enrollments where id=$EID")
 [ "$F" = "25000" ] || fail "double void: fee $F (want 25000)"
 echo "ok - a discount voided twice at the same moment is restored once"
+
+# 4) two invite resends at the same moment: exactly one may take the 1-per-window claim (the first holds its transaction open so the second really overlaps)
+$P -c "insert into auth.users (id, email) values ('00000000-0000-0000-0000-0000000000b1','claim@t.l')" >/dev/null
+R1=$(mktemp); R2=$(mktemp)
+$P -c "begin; select public.invite_send_claim('00000000-0000-0000-0000-0000000000b1'); select pg_sleep(1.5); commit;" >"$R1" 2>&1 &
+sleep 0.4
+$P -c "select public.invite_send_claim('00000000-0000-0000-0000-0000000000b1')" >"$R2" 2>&1
+wait
+A1=$(grep -E '^[0-9]+$' "$R1" | head -1); A2=$(grep -E '^[0-9]+$' "$R2" | head -1)
+[ "$A1" = "0" ] && [ -n "$A2" ] && [ "$A2" != "0" ] || fail "concurrent invite claims: first=$A1 second=$A2 (want 0 then wait seconds)"
+echo "ok - two invite resends at the same moment: only one is allowed to send"

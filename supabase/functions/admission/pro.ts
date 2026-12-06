@@ -2,7 +2,8 @@
 // Every caller is already signed in, confirmed and admin/staff (index.ts checks that and allowed() before calling).
 import { cleanRef, applyDiscount, undoDiscount, planDue, parseOffsets, offsetsError, nextReminder, isPaused, proofPath, proofPathOk, PROOF_TYPES, PROOF_MAX, dashboard, staffRow, staffPay, addStudentRow, searchOr, confirmOk, sameJson, STAFF_MAIL_ERR, STAFF_ENR_COLS, STAFF_PAY_COLS, allowed, denyMessage, batchLabel, PERM_KEYS, STAFF_PRESETS, applyPreset, parsePerms, emptyPerms, type Role, type StaffPerms } from "./prologic.ts";
 import { method as payMethod, type Inst } from "./plan.ts";
-import { testConfirmOk, testConfirmWord, expectSidOk, actorLabel, activityKind, proofBytesOk, PROOF_MIN, adjustmentMail } from "./prologic.ts";
+import { testConfirmOk, testConfirmWord, expectSidOk, actorLabel, activityKind, proofBytesOk, PROOF_MIN, adjustmentMail, inviteLink, staffInviteMail, FIXED_ERR, INVITE_RESEND_MS } from "./prologic.ts";
+import { SITE } from "./templates.ts";
 
 type Ctx = { json: (b: unknown, s?: number) => Response; today: () => string; pingSheets?: () => void; perms?: StaffPerms | null };
 const pkr = (n: number) => "PKR " + Number(n || 0).toLocaleString("en-US");
@@ -17,6 +18,19 @@ export async function actorName(db: any, uid: string | null): Promise<string | n
 export type Mailer = (db: any, e: { id: number; email: string }, kind: string, items: string[], subject: string, text: string, by: string | null) => Promise<{ status: string; error?: string }>;
 let MAILER: Mailer | null = null;
 export function setMailer(m: Mailer | null) { MAILER = m; }
+/** Sends the staff invite (no enrollment, not in email_log). Returns "sent", or anything else when nothing went out. index.ts sets this once; tests set a fake. */
+export type InviteMailer = (to: string, subject: string, text: string) => Promise<string>;
+let INVITE_MAILER: InviteMailer | null = null;
+export function setInviteMailer(m: InviteMailer | null) { INVITE_MAILER = m; }
+/** The real database/auth text goes to the function log only; the browser gets one fixed sentence. Never log tokens or links. */
+function logErr(action: string, uid: string | null, target: string | null, e: unknown) {
+  const x = (e || {}) as { code?: string; message?: string; status?: number };
+  try { console.error(JSON.stringify({ ev: "pro_error", action, by: uid, target, code: x.code || x.status || null, message: String(x.message || e || "").slice(0, 400) })); } catch (_) { /* logging must never break the action */ }
+}
+function fail(json: Ctx["json"], action: string, uid: string | null, target: string | null, e: unknown, key: keyof typeof FIXED_ERR, status = 500) {
+  logErr(action, uid, target, e);
+  return json({ error: FIXED_ERR[key] }, status);
+}
 /** Writes one activity row. Never throws (the action itself already succeeded). */
 export async function logActivity(db: any, uid: string | null, enrollmentId: number | null, action: string, summary: string, details: Record<string, unknown> = {}) {
   try { await db.from("admin_activity").insert({ enrollment_id: enrollmentId || null, actor: uid, actor_name: await actorName(db, uid), action, summary: summary.slice(0, 500), details }); } catch (_) { /* best effort */ }
@@ -60,7 +74,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
       db.from("fee_adjustments").select("enrollment_id,kind,amount,adj_date,voided_at").limit(5000),
       testIds(db),
     ]);
-    if (enr.error) return json({ error: enr.error.message }, 500);
+    if (enr.error) return fail(json, a, uid, null, enr.error, "load");
     const out = dashboard({ today: t, enr: enr.data || [], pays: pays.data || [], adjs: adjs.data || [], testIds: tests });
     const by = new Map((enr.data || []).map((e: any) => [e.id, e]));
     const pick = (e: any) => ({ id: e.id, name: e.full_name, student_id: e.student_id, batch: e.batch_code, balance: e.balance_due, due: e.due_date, has_phone: !!e.phone, plan: e.installment_plan });
@@ -86,7 +100,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
       if (body.before && !isNaN(Date.parse(body.before))) aq = aq.lt("changed_at", body.before);
     }
     // QA2 speed: both logs are read at the same time
-    const [r, au] = await Promise.all([q, aq ?? Promise.resolve(null)]); if (r.error) return json({ error: r.error.message }, 500);
+    const [r, au] = await Promise.all([q, aq ?? Promise.resolve(null)]); if (r.error) return fail(json, a, uid, null, r.error, "load");
     let rows = (r.data || []).map((x: any) => ({ ...x, source: "activity" }));
     if (withAudit && au) {
       if (!au.error) {
@@ -146,7 +160,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const SORT = ["created_at.desc", "created_at.asc", "full_name.asc", "due_date.asc", "balance_due.desc"];
     const [col, dir] = (SORT.includes(String(body.sort)) ? String(body.sort) : "created_at.desc").split(".");
     q = q.order(col, { ascending: dir === "asc", nullsFirst: false }); if (col !== "created_at") q = q.order("created_at", { ascending: false });
-    const r = await q.range(page * size, page * size + size - 1); if (r.error) return json({ error: r.error.message }, 500);
+    const r = await q.range(page * size, page * size + size - 1); if (r.error) return fail(json, a, uid, null, r.error, "load");
     const rows = (r.data || []).map(staffRow), eids = rows.map((e: any) => e.id);
     const pays = body.pays === false || !eids.length ? [] : ((await db.from("payments").select(STAFF_PAY_COLS).in("enrollment_id", eids).order("installment_no")).data || []).map(staffPay);
     return json({ ok: true, rows, count: r.count || 0, pays, flags: { staff_payments: flag, perms } });
@@ -167,7 +181,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const dup = (await db.from("enrollments").select("id,status").eq("email", v.row!.email).eq("course_code", c.code).neq("status", "revoked").limit(1)).data || [];
     if (dup.length && !body.force) return json({ error: "This email is already registered for this course.", code: "duplicate" }, 409);
     const ins = await db.from("enrollments").insert({ ...v.row, course_label: c.name, status: "pending" }).select("id,student_id,full_name").single();
-    if (ins.error) return json({ error: ins.error.message }, 400);
+    if (ins.error) return fail(json, a, uid, null, ins.error, "add");
     await logActivity(db, uid, ins.data.id, "student_added", `Added ${ins.data.full_name} as pending (${c.code}, ${v.row!.source})`);
     let is_test = false;
     if (body.is_test === true && role === "admin") {
@@ -196,7 +210,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     }
     const before = (await db.from("enrollments").select("id,batch_code").in("id", ids)).data || [];
     const up = await db.from("enrollments").update({ batch_id: bid }).in("id", ids).select("id,batch_code");
-    if (up.error) return json({ error: up.error.message }, 400);
+    if (up.error) return fail(json, a, uid, null, up.error, "batch");
     for (const e of up.data || []) { const o = before.find((x: any) => x.id === e.id); await logActivity(db, uid, e.id, "batch_assigned", bid ? `Batch ${o?.batch_code || "–"} → ${e.batch_code}` : `Removed from batch ${o?.batch_code || ""} (now ${e.batch_code || "–"})`, { batch_id: bid }); }
     ctx.pingSheets?.();
     return json({ ok: true, updated: (up.data || []).length });
@@ -220,7 +234,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
   if (a === "pro_reminder_settings") {
     const err = offsetsError(body.offsets); if (err) return json({ error: err }, 400);
     const v = parseOffsets(body.offsets).join(",");
-    const r = await db.from("site_settings").upsert({ key: "reminder_offsets", value: v, updated_at: new Date().toISOString() }); if (r.error) return json({ error: r.error.message }, 400);
+    const r = await db.from("site_settings").upsert({ key: "reminder_offsets", value: v, updated_at: new Date().toISOString() }); if (r.error) return fail(json, a, uid, null, r.error, "remind");
     await logActivity(db, uid, null, "reminder_schedule", `Reminder schedule set to ${v.split(",").map((x) => (+x === 0 ? "on the due date" : +x < 0 ? `${-x} days before` : `${x} days after`)).join(", ")}`);
     return json({ ok: true, offsets: v });
   }
@@ -230,7 +244,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     if (id) q = q.eq("enrollment_id", id);
     if (body.status === "problem") q = q.or("status.eq.error,delivery.eq.bounced,delivery.eq.complained");
     if (body.kind) q = q.like("kind", String(body.kind).replace(/[^a-z-]/g, "") + "%");
-    const r = await q; if (r.error) return json({ error: r.error.message }, 500);
+    const r = await q; if (r.error) return fail(json, a, uid, null, r.error, "load");
     const eids = [...new Set((r.data || []).map((x: any) => x.enrollment_id).filter(Boolean))];
     const en = new Map(((eids.length ? (await db.from("enrollments").select("id,full_name,student_id").in("id", eids)).data : []) || []).map((e: any) => [e.id, e]));
     return json({ ok: true, rows: (r.data || []).map((x: any) => ({ id: x.id, enrollment_id: x.enrollment_id, kind: x.kind, items: x.items, status: x.status, delivery: x.delivery, delivery_at: x.delivery_at, error: role === "admin" ? x.error : (x.error ? STAFF_MAIL_ERR : null), created_at: x.created_at, student: en.get(x.enrollment_id) || null })) });
@@ -244,7 +258,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     if (a === "pro_payment_ref") {
       const ref = cleanRef(body.reference), meth = body.method === undefined ? undefined : payMethod(body.method);
       const patch: Record<string, unknown> = { reference: ref }; if (meth !== undefined && role === "admin") patch.method = meth;
-      const r = await db.from("payments").update(patch).eq("id", pid); if (r.error) return json({ error: r.error.message }, 400);
+      const r = await db.from("payments").update(patch).eq("id", pid); if (r.error) return fail(json, a, uid, String(pid), r.error, "pay");
       await logActivity(db, uid, p.enrollment_id, "payment_reference", `Payment ${p.invoice_no}: reference ${ref || "(removed)"}${patch.method !== undefined ? ", method " + (patch.method || "not set") : ""}`);
       return json({ ok: true, reference: ref });
     }
@@ -255,7 +269,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
       if (size < PROOF_MIN) return json({ error: "This file is too small to be a payment slip. Pick the photo or PDF of the slip.", code: "tiny" }, 400);
       const path = proofPath(p.enrollment_id, pid, type)!;
       const r = await db.storage.from("documents").createSignedUploadUrl(path);
-      if (r.error) return json({ error: r.error.message }, 500);
+      if (r.error) return fail(json, a, uid, String(pid), r.error, "proof");
       return json({ ok: true, path, token: r.data.token, signed_url: r.data.signedUrl });
     }
     if (a === "pro_proof_attach") {
@@ -278,13 +292,13 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
       if (bad) { await db.storage.from("documents").remove([path]); return json({ error: bad, code: "bad_file" }, 400); }
       const ref = body.reference === undefined ? p.reference : cleanRef(body.reference);
       const r = await db.from("payments").update({ proof_file: path, reference: ref }).eq("id", pid).select("id,proof_file").maybeSingle();
-      if (r.error || r.data?.proof_file !== path) return json({ error: r.error?.message || "The slip was not saved. Try again." }, 400);
+      if (r.error || r.data?.proof_file !== path) return r.error ? fail(json, a, uid, String(pid), r.error, "slip") : json({ error: FIXED_ERR.slip }, 400);
       await logActivity(db, uid, p.enrollment_id, "payment_proof", `Payment ${p.invoice_no}: proof ${p.proof_file ? "replaced" : "uploaded"}${ref ? ", reference " + ref : ""}`);
       return json({ ok: true, proof_file: path, has_proof: true });
     }
     // pro_proof_url (staff only with open_payment_slips, checked in index.ts); every open is logged
     await logActivity(db, uid, p.enrollment_id, "payment_proof_opened", `Payment ${p.invoice_no}: slip opened`, { payment_id: pid });
-    if (p.proof_file) { const s = await db.storage.from("documents").createSignedUrl(p.proof_file, 300); if (s.error) return json({ error: s.error.message }, 500); return json({ ok: true, url: s.data.signedUrl }); }
+    if (p.proof_file) { const s = await db.storage.from("documents").createSignedUrl(p.proof_file, 300); if (s.error) return fail(json, a, uid, String(pid), s.error, "proofUrl"); return json({ ok: true, url: s.data.signedUrl }); }
     if (/^https:\/\/drive\.google\.com\/(open\?id=|file\/d\/)[\w-]{15,}/.test(String(p.proof_url || ""))) return json({ ok: true, url: p.proof_url });
     return json({ error: "No proof file for this payment." }, 404);
   }
@@ -368,14 +382,15 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     if (a === "pro_remove") {
       if (e.status !== "pending") return json({ error: "Only a pending registration can be removed. Revoke an active student instead." }, 400);
       await logActivity(db, uid, null, "student_removed", `Removed pending registration ${e.full_name || e.email}${e.student_id ? " (" + e.student_id + ")" : ""}: ${reason}`, { enrollment_id: e.id });
-      const r = await db.from("enrollments").delete().eq("id", id).eq("status", "pending"); if (r.error) return json({ error: r.error.message }, 400);
+      const r = await db.from("enrollments").delete().eq("id", id).eq("status", "pending"); if (r.error) return fail(json, a, uid, String(id), r.error, "remove");
       return json({ ok: true });
     }
     const to = a === "pro_revoke" ? "revoked" : "active";
     if (a === "pro_revoke" && e.status !== "active" && e.status !== "expired") return json({ error: "Only an active student can be revoked." }, 400);
     if (a === "pro_restore" && e.status !== "revoked") return json({ error: "This student is not revoked." }, 400);
     const r = await db.from("enrollments").update({ status: to }).eq("id", id).eq("status", e.status).select("id,end_date").maybeSingle();
-    if (r.error || !r.data) return json({ error: r.error?.message || "It changed meanwhile. Reload." }, 409);
+    if (r.error) return fail(json, a, uid, String(id), r.error, "revoke");
+    if (!r.data) return json({ error: "It changed meanwhile. Reload." }, 409);
     await logActivity(db, uid, id, a === "pro_revoke" ? "revoked" : "restored", (a === "pro_revoke" ? "Access revoked: " : "Access restored: ") + reason);
     ctx.pingSheets?.();
     return json({ ok: true, status: to, end_date: r.data.end_date });
@@ -388,7 +403,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const cur = (await db.from("profiles").select("role,username").eq("id", target).maybeSingle()).data; if (!cur) return json({ error: "Account not found." }, 404);
     // the last-admin rule is enforced in the DB (profiles_keep_one_admin, serialised), so two demotions can't race
     const up = await db.from("profiles").update({ role: r0 }).eq("id", target).eq("role", cur.role).select("id").maybeSingle();
-    if (up.error) return json({ error: /at least one admin/i.test(up.error.message) ? "At least one admin must remain." : up.error.message }, 400);
+    if (up.error) { logErr(a, uid, target, up.error); return /at least one admin/i.test(String(up.error.message || "")) ? json({ error: "At least one admin must remain." }, 400) : json({ error: FIXED_ERR.role }, 500); }
     if (!up.data) return json({ error: "The role changed meanwhile. Reload." }, 409);
     await logActivity(db, uid, null, "role_changed", `${cur.username}: role ${cur.role} → ${r0}`, { user_id: target });
     return json({ ok: true, role: r0 });
@@ -399,11 +414,15 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const staffP = new Map<string, any>(((await db.from("staff_permissions").select("*")).data || []).map((m: any) => [m.user_id, m]));
     const users = new Map<string, any>(); for (let page = 1; page <= 20; page++) { const r = await db.auth.admin.listUsers({ page, perPage: 200 }); const l = r.data?.users || []; for (const u of l) users.set(u.id, u); if (l.length < 200) break; }
     const enr = (await db.from("enrollments").select("email,status").limit(5000)).data || [];
-    return json({ ok: true, me: uid, rows: prof.map((p: any) => { const u = users.get(p.id) || {}; const em = String(u.email || "").toLowerCase(); const sp = p.role === "staff" ? parsePerms(staffP.get(p.id)) : null; return { id: p.id, username: p.username, full_name: p.full_name, country: p.country, phone: p.phone, role: p.role, created_at: p.created_at, email: em, confirmed: !!u.email_confirmed_at, last_sign_in_at: u.last_sign_in_at || null, is_test: !!meta.get(p.id)?.is_test, enrolled: enr.filter((x: any) => x.email === em).map((x: any) => x.status), perms: sp, disabled: !!(sp && sp.disabled) }; }) });
+    // "Invite pending" = the auth fields (staff, never signed in, no password yet), asked of the database
+    const pend = await db.rpc("invite_pending_ids");
+    if (pend.error) logErr(a, uid, null, pend.error);
+    const pending = new Set<string>(((pend.data as unknown[]) || []).map((x) => String(x)));
+    return json({ ok: true, me: uid, rows: prof.map((p: any) => { const u = users.get(p.id) || {}; const em = String(u.email || "").toLowerCase(); const sp = p.role === "staff" ? parsePerms(staffP.get(p.id)) : null; return { id: p.id, username: p.username, full_name: p.full_name, country: p.country, phone: p.phone, role: p.role, created_at: p.created_at, email: em, confirmed: !!u.email_confirmed_at, last_sign_in_at: u.last_sign_in_at || null, is_test: !!meta.get(p.id)?.is_test, enrolled: enr.filter((x: any) => x.email === em).map((x: any) => x.status), perms: sp, disabled: !!(sp && sp.disabled), pending_invite: pending.has(String(p.id)) }; }) });
   }
   if (a === "pro_account_test") {
     const target = String(body.user_id || ""); if (target === uid) return json({ error: "That's your own account." }, 400);
-    const r = await db.from("account_meta").upsert({ user_id: target, is_test: !!body.on, updated_at: new Date().toISOString() }); if (r.error) return json({ error: r.error.message }, 400);
+    const r = await db.from("account_meta").upsert({ user_id: target, is_test: !!body.on, updated_at: new Date().toISOString() }); if (r.error) { logErr(a, uid, target, r.error); return json({ error: FIXED_ERR.mark }, 500); }
     const un = (await db.from("profiles").select("username").eq("id", target).maybeSingle()).data?.username || target;
     await logActivity(db, uid, null, body.on ? "account_marked_test" : "account_unmarked_test", `Account ${un} ${body.on ? "marked" : "no longer marked"} as TEST`, { user_id: target });
     return json({ ok: true });
@@ -418,8 +437,8 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     if (pr?.role === "admin") return json({ error: "Admin accounts can't be deleted here. Change the role first." }, 400);
     const u = (await db.auth.admin.getUserById(target)).data?.user;
     if (u?.email) { const live = (await db.from("enrollments").select("id,status").eq("email", String(u.email).toLowerCase())).data || []; const tm = await metaOf(db, live.map((x: any) => x.id)); if (live.some((x: any) => !tm.get(x.id)?.is_test)) return json({ error: "This login belongs to a student record that is not marked TEST. Mark or delete that record first." }, 400); }
+    const r = await db.auth.admin.deleteUser(target); if (r.error) { logErr(a, uid, target, r.error); return json({ error: FIXED_ERR.del }, 500); }
     await logActivity(db, uid, null, "account_deleted", `TEST account ${pr?.username || target} deleted${body.reason ? ". Reason: " + String(body.reason).slice(0, 300) : ""}`, { user_id: target });
-    const r = await db.auth.admin.deleteUser(target); if (r.error) return json({ error: r.error.message }, 400);
     return json({ ok: true });
   }
   if (a === "pro_adjust_mail") {
@@ -439,7 +458,12 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     if (!e) return json({ error: "Student not found." }, 404);
     if (!testConfirmOk(e.student_id, body.confirm)) return json({ error: `Type ${testConfirmWord(e.student_id)} (the Student ID of ${e.full_name || "this record"}) to confirm.`, code: "confirm" }, 400);
     const r = await db.rpc("set_test_mark", { p_enr: id, p_on: !!body.on, p_actor: uid, p_reason: body.reason ? String(body.reason).slice(0, 300) : null });
-    if (r.error) return json({ error: r.error.code === "23514" ? String(r.error.message || "").replace(/^DFA: /, "") : r.error.code === "P0002" ? "Student not found." : "Could not save. Try again." }, r.error.code === "23514" ? 409 : 400);
+    if (r.error) {
+      logErr(a, uid, String(id), r.error);
+      if (r.error.code === "23514" && /^DFA: /.test(String(r.error.message || ""))) return json({ error: String(r.error.message).replace(/^DFA: /, "") }, 409);
+      if (r.error.code === "P0002") return json({ error: "Student not found." }, 400);
+      return json({ error: FIXED_ERR.mark }, r.error.code === "23514" ? 409 : 400);
+    }
     return json({ ok: true, is_test: !!body.on, student_id: e.student_id, name: e.full_name });
   }
   if (a === "pro_delete_test") {
@@ -452,7 +476,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const ps = (await db.from("payments").select("receipt_file,proof_file").in("enrollment_id", ids)).data || [];
     const files = [...es.flatMap((e: any) => [e.admission_file, e.receipt_file]), ...ps.flatMap((p: any) => [p.receipt_file, p.proof_file])].filter((f) => typeof f === "string" && f && !/^https?:/.test(f));
     for (const e of es) await logActivity(db, uid, null, "test_deleted", `TEST record deleted: ${e.full_name || e.email}${e.student_id ? " (" + e.student_id + ")" : ""}${body.reason ? ". Reason: " + String(body.reason).slice(0, 300) : ""}`, { enrollment_id: e.id });
-    const r = await db.from("enrollments").delete().in("id", es.map((e: any) => e.id)); if (r.error) return json({ error: r.error.message }, 400);
+    const r = await db.from("enrollments").delete().in("id", es.map((e: any) => e.id)); if (r.error) return fail(json, a, uid, null, r.error, "delTest");
     let removed = 0; if (files.length) { const s = await db.storage.from("documents").remove(files); removed = s.data?.length || 0; }
     const cf = es.map((e: any) => e.certificate_file).filter((f: any) => typeof f === "string" && f && !/^https?:/.test(f));
     if (cf.length) { const s = await db.storage.from("certificates").remove(cf); removed += s.data?.length || 0; }
@@ -476,33 +500,77 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     for (let page = 1; page <= 20; page++) {
       const r = await db.auth.admin.listUsers({ page, perPage: 200 });
       const hit = (r.data?.users || []).find((u: any) => String(u.email || "").toLowerCase() === email);
-      if (hit) return json({ error: "This email already has a login. Change their role to staff in the list below." }, 409);
+      if (hit) {
+        const pd = await db.rpc("invite_is_pending", { p_user: hit.id });
+        if (pd.error) { logErr(a, uid, hit.id, pd.error); return json({ error: FIXED_ERR.resendCheck }, 500); }
+        if (pd.data === true) return json({ error: "This email already has an invite. Use Resend invite on their row in the list below." }, 409);
+        return json({ error: "This email already has a login. Change their role to staff in the list below." }, 409);
+      }
       if ((r.data?.users || []).length < 200) break;
     }
-    const inv = await db.auth.admin.inviteUserByEmail(email, { data: { full_name: name } });
-    if (inv.error) return json({ error: "Could not send the invite. Try again." }, 400);
-    const id = inv.data?.user?.id;
-    if (!id) return json({ error: "Could not create the account. Try again." }, 400);
+    // R4: our own invite. generateLink creates the login (and, through handle_new_user, the profile) but sends nothing; the email goes out through our mailer
+    // with a link to our own account page, so the person lands on the sign-up step in any browser.
+    const gl = await db.auth.admin.generateLink({ type: "invite", email, options: { data: { full_name: name }, redirectTo: SITE + "/account.html" } });
+    if (gl.error) { logErr(a, uid, null, gl.error); return json({ error: FIXED_ERR.invite }, 400); }
+    const id = gl.data?.user?.id;
+    const tokenHash = gl.data?.properties?.hashed_token;
+    // don't leave a half-made login behind: remove the account this call just created
+    const rollback = async (why: string, e: unknown) => {
+      logErr(a, uid, id || null, e);
+      let cleaned = true; if (id) { try { const d = await db.auth.admin.deleteUser(id); if (d?.error) cleaned = false; } catch (_) { cleaned = false; } }
+      await logActivity(db, uid, null, "staff_invite_failed", `Invite for ${name} failed${cleaned ? " (nothing was kept)" : " (login left behind, remove it in Accounts)"}`, { user_id: id || null, why });
+      return cleaned;
+    };
+    if (!id || !tokenHash) { const c = await rollback("no_link", { message: "generateLink returned no user or token" }); return json({ error: FIXED_ERR.invite + (c ? "" : " A login was left behind: find it in Accounts.") }, 500); }
     // The invite creates the auth user (and handle_new_user the profile). Promote to staff; the DB gives them an all-off permissions row.
     // This runs as service_role: it must never need schema private (see migration 20261125220000).
     const up = await db.from("profiles").update({ role: "staff", full_name: name }).eq("id", id);
-    if (up.error) {
-      // don't leave a half-made login behind: remove the account this call just created
-      let cleaned = true; try { const d = await db.auth.admin.deleteUser(id); if (d?.error) cleaned = false; } catch (_) { cleaned = false; }
-      await logActivity(db, uid, null, "staff_invite_failed", `Invite for ${name} failed${cleaned ? " (nothing was kept)" : " (login left behind, remove it in Accounts)"}`, { user_id: id });
-      return json({ error: "Could not set up the staff account. Try again." + (cleaned ? "" : " A login was left behind: find it in Accounts.") }, 500);
-    }
+    if (up.error) { const c = await rollback("promote", up.error); return json({ error: "Could not set up the staff account. Try again." + (c ? "" : " A login was left behind: find it in Accounts.") }, 500); }
     const perms = applyPreset(preset);
     let presetOk = true;
     if (preset !== "none") {
       const pu = await db.from("staff_permissions").upsert({ user_id: id, updated_at: new Date().toISOString(), updated_by: uid, disabled: false, ...Object.fromEntries(PERM_KEYS.map((k) => [k, perms[k]])) });
-      presetOk = !pu.error;
+      presetOk = !pu.error; if (pu.error) logErr(a, uid, id, pu.error);
     }
+    // the email is the last step: if it cannot go out, nothing is kept (an invite nobody can open is worse than an error)
+    const mail = staffInviteMail(name, inviteLink(SITE, tokenHash), SITE);
+    try { await db.rpc("invite_send_claim", { p_user: id, p_window_seconds: INVITE_RESEND_MS / 1000 }); } catch (_) { /* best effort: only starts the resend window */ }
+    let sent = "error";
+    if (INVITE_MAILER) { try { sent = await INVITE_MAILER(email, mail.subject, mail.text); } catch (x) { logErr(a, uid, id, { message: "mail: " + String((x as Error)?.message || x).replace(tokenHash, "[token]") }); } }
+    if (sent !== "sent") { const c = await rollback("mail_" + (sent === "error" ? "failed" : sent), { message: "invite email not sent: " + sent }); return json({ error: FIXED_ERR.inviteMail + (c ? "" : " A login was left behind: find it in Accounts.") }, 502); }
     const label = preset === "teacher" ? "Teacher" : preset === "front_desk" ? "Front desk" : "none";
     await logActivity(db, uid, null, "staff_invited", presetOk ? `Invited ${name} as staff (preset: ${label}${preset === "none" ? ", all permissions off" : ""})` : `Invited ${name} as staff (all permissions off; preset ${label} could not be saved)`, { user_id: id, preset, perms: presetOk ? perms : emptyPerms() });
-    return json({ ok: true, id, invited: true, preset: presetOk ? preset : "none", perms: presetOk ? perms : emptyPerms(), ...(presetOk ? {} : { warning: "Invite sent, but the preset could not be saved. Open Permissions to set it." }) });
+    return json({ ok: true, id, invited: true, emailed: true, preset: presetOk ? preset : "none", perms: presetOk ? perms : emptyPerms(), ...(presetOk ? {} : { warning: "Invite sent, but the preset could not be saved. Open Permissions to set it." }) });
   }
-  if (a === "pro_staff_perms") {
+  if (a === "pro_staff_invite_resend") {
+    const target = String(body.user_id || "");
+    if (!target) return json({ error: "Pick the account." }, 400);
+    const u = (await db.auth.admin.getUserById(target)).data?.user;
+    if (!u?.email) return json({ error: "Account not found." }, 404);
+    // only a staff login that has never signed in and has no password yet (auth fields); checked in the database
+    const pd = await db.rpc("invite_is_pending", { p_user: target });
+    if (pd.error) return fail(json, a, uid, target, pd.error, "resendCheck");
+    if (pd.data !== true) return json({ error: FIXED_ERR.resendDone }, 409);
+    // 1 per 5 minutes per account: one conditional upsert in the database (a concurrent second call waits on the row and loses), not read-then-write
+    const claim = await db.rpc("invite_send_claim", { p_user: target, p_window_seconds: INVITE_RESEND_MS / 1000 });
+    if (claim.error || typeof claim.data !== "number") return fail(json, a, uid, target, claim.error || { message: "invite_send_claim returned no number" }, "resendCheck");
+    if (claim.data > 0) return json({ error: FIXED_ERR.resendWait, retry_after: claim.data }, 429);
+    const release = async () => { try { await db.rpc("invite_send_release", { p_user: target }); } catch (_) { /* best effort */ } };
+    // the login is unconfirmed, so a fresh invite token replaces the old one (the previous link stops working)
+    const gl = await db.auth.admin.generateLink({ type: "invite", email: String(u.email).toLowerCase(), options: { redirectTo: SITE + "/account.html" } });
+    if (gl.error) { await release(); return fail(json, a, uid, target, gl.error, "resend"); }
+    const tokenHash = gl.data?.properties?.hashed_token;
+    if (!tokenHash) { await release(); return fail(json, a, uid, target, { message: "generateLink returned no token" }, "resend"); }
+    const pr = (await db.from("profiles").select("full_name,username").eq("id", target).maybeSingle()).data;
+    const who = pr?.full_name || pr?.username || "there";
+    const mail = staffInviteMail(who, inviteLink(SITE, tokenHash), SITE, { again: true });
+    let sent = "error";
+    if (INVITE_MAILER) { try { sent = await INVITE_MAILER(String(u.email).toLowerCase(), mail.subject, mail.text); } catch (x) { logErr(a, uid, target, { message: "mail: " + String((x as Error)?.message || x).replace(tokenHash, "[token]") }); } }
+    if (sent !== "sent") { await release(); logErr(a, uid, target, { message: "invite email not sent: " + sent }); return json({ error: FIXED_ERR.resendMail }, 502); }
+    await logActivity(db, uid, null, "staff_invite_resent", `Sent a new invite to ${who}`, { user_id: target });
+    return json({ ok: true, resent: true });
+  }
+    if (a === "pro_staff_perms") {
     const target = String(body.user_id || "");
     if (!target) return json({ error: "Pick a staff member." }, 400);
     const pr = (await db.from("profiles").select("role,username,full_name").eq("id", target).maybeSingle()).data;
@@ -516,7 +584,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const patch: Record<string, unknown> = { updated_at: new Date().toISOString(), updated_by: uid, disabled: next.disabled };
     for (const k of PERM_KEYS) patch[k] = next[k];
     const up = await db.from("staff_permissions").upsert({ user_id: target, ...patch });
-    if (up.error) return json({ error: up.error.message }, 400);
+    if (up.error) { logErr(a, uid, target, up.error); return json({ error: FIXED_ERR.perms }, 500); }
     const changed: string[] = [];
     for (const k of PERM_KEYS) if (cur[k] !== next[k]) changed.push(`${k} ${cur[k] ? "on" : "off"} → ${next[k] ? "on" : "off"}`);
     if (cur.disabled !== next.disabled) changed.push(`disabled ${cur.disabled ? "on" : "off"} → ${next.disabled ? "on" : "off"}`);
@@ -536,7 +604,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const up = exist
       ? await db.from("staff_permissions").update({ disabled: on, updated_at: now, updated_by: uid }).eq("user_id", target)
       : await db.from("staff_permissions").insert({ user_id: target, disabled: on, updated_at: now, updated_by: uid });
-    if (up.error) return json({ error: up.error.message }, 400);
+    if (up.error) { logErr(a, uid, target, up.error); return json({ error: FIXED_ERR.disable }, 500); }
     const who = pr.full_name || pr.username;
     await logActivity(db, uid, null, on ? "staff_disabled" : "staff_enabled", `${who} ${on ? "disabled" : "enabled"}`, { user_id: target });
     return json({ ok: true, disabled: on });
