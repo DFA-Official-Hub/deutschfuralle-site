@@ -590,9 +590,10 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
       return json({ error: FIXED_ERR.resendWait, retry_after: claim.data, code: "wait" }, 429);
     }
     const release = async () => { try { await db.rpc("invite_send_release", { p_user: target }); } catch (_) { /* best effort */ } };
-    const failed = async (why: string, e: unknown, msg: string, code = 502) => {
+    // oldLink: before generateLink rotates the token the earlier link still works; after it (mail failed), it may not, so we say so
+    const failed = async (why: string, e: unknown, msg: string, code = 502, oldLink = "the earlier link still works") => {
       await release(); logErr(a, uid, target, e);
-      await logActivity(db, uid, null, "staff_invite_resend_failed", `Resend invite to ${who} failed (${why}); nothing was sent and the earlier link still works`, { user_id: target, why });
+      await logActivity(db, uid, null, "staff_invite_resend_failed", `Resend invite to ${who} failed (${why}); nothing was sent and ${oldLink}`, { user_id: target, why });
       return json({ error: msg, code: "resend_failed" }, code);
     };
     // R6: prove the old link dies: the stored invite token must change. Fingerprints only (md5), never the token.
@@ -609,7 +610,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     let sent = "error";
     if (INVITE_MAILER) { try { sent = await INVITE_MAILER(String(u.email).toLowerCase(), mail.subject, mail.text); } catch (x) { logErr(a, uid, target, { message: "mail: " + String((x as Error)?.message || x).replace(tokenHash, "[token]") }); } }
     // only "sent" (the provider accepted it) counts; "off", "error" or anything else is a failure with the fixed text
-    if (sent !== "sent") return await failed("mail_" + (sent === "error" ? "failed" : sent), { message: "invite email not sent: " + sent }, FIXED_ERR.resendMail);
+    if (sent !== "sent") return await failed("mail_" + (sent === "error" ? "failed" : sent), { message: "invite email not sent: " + sent }, FIXED_ERR.resendMail, 502, "the earlier link may no longer work (send again)");
     const at = new Date().toISOString();
     await logActivity(db, uid, null, "staff_invite_resent", `Sent a new invite to ${who} (the earlier link no longer works)`, { user_id: target });
     return json({ ok: true, resent: true, sent_at: at, previous_invite_replaced: true });

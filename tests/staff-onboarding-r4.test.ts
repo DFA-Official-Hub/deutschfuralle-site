@@ -384,8 +384,11 @@ Deno.test("R6-2: 'sent' only when the provider accepted it; off / error / anythi
   for (const res of ["off", "error", "skipped", ""]) {
     mails.length = 0; setInviteMailer(async () => res as any);
     const db = resendDb(); const { out: r } = await withLog(() => resend(db)); const b = await r!.json();
-    assertEquals([r!.status, b.error], [502, FIXED_ERR.resendMail], res); assertFalse(b.ok === true); assertMatch(b.error, /earlier link still works/);
-    assertEquals(acts(db).map((a) => a.action), ["staff_invite_resend_failed"]);
+    assertEquals([r!.status, b.error], [502, FIXED_ERR.resendMail], res); assertFalse(b.ok === true);
+    // the token was already rotated, so the text must not promise the earlier link still works
+    assertMatch(b.error, /earlier link may no longer work\. Press Resend invite again/); assertFalse(/still works/.test(b.error));
+    assertEquals(db.rpcCalls.filter((c) => c.fn === "invite_send_release").length, 1, "claim given back so they can retry now");
+    assertEquals(acts(db).map((a) => a.action), ["staff_invite_resend_failed"]); assertMatch(acts(db)[0].summary, /may no longer work/);
   }
   setInviteMailer(async () => { throw new Error("Resend 422: invalid"); });
   { const db = resendDb(); const { out: r } = await withLog(() => resend(db)); assertEquals(r!.status, 502); }

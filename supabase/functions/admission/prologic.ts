@@ -632,7 +632,7 @@ export const FIXED_ERR = {
   invite: "Could not create the invite. Try again.",
   inviteMail: "The invite email could not be sent, so nothing was created. Try again in a minute.",
   resend: "Could not send a new invite. Try again.",
-  resendMail: "The invite email could not be sent, so nothing changed: the earlier link still works. Try again in a minute.",
+  resendMail: "The invite email could not be sent, and the earlier link may no longer work. Press Resend invite again in a minute to send a fresh one.",
   resendWait: "Please wait a few minutes before sending another invite to this person. Nothing was sent, and the earlier link still works.",
   resendLink: "A new invite link could not be created, so nothing was sent and the earlier link still works. Try again in a minute.",
   resendCheck: "Could not check this invite. Try again.",
