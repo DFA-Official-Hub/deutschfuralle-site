@@ -11,6 +11,7 @@ import { handlePro, logActivity, setMailer, setInviteMailer } from "./pro.ts";
 import { withAudit } from "./audit.ts";
 import { allowed, denyMessage, parsePerms, parseOffsets, stageFor, isPaused, cleanRef, verifySvix, deliveryFrom, confirmOk, CONFIRM_WORDS, redactDocs, redactMailRows, isRefundGuard, shapeStudentInfoGet, shapeStudentInfoSave, staffInfoSaveError, mergeStaffStudentInfo, studentInfoLockUpdate, studentInfoWriteConflict, STUDENT_INFO_CONFLICT, type StaffPerms } from "./prologic.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { SAFE, safe, dbMessage, logServerError } from "./safeerr.ts";
 import { normalize as normPlan, next as nextInst, planCount, lockedRows, checkLocked, payLabel, settle, method as payMethod, type Inst } from "./plan.ts";
 import { resendPlan } from "./prologic.ts";
 const CERT_SEL = "id,full_name,course_label,start_date,end_date,status,student_id,batch_code,certificate_no,certificate_code,certificate_issued_at,certificate_revoked_at,certificate_file,courses(name,level,duration_days)";
@@ -113,12 +114,12 @@ async function resendDocs(db: any, id: number, want: string[], by: string | null
   // QA2: the email log names what went out (a manual reminder or a certificate is not just "resend")
   const kind = kindIn || (items.length === 1 && items[0] === "reminder" ? "reminder-manual" : items.length === 1 && items[0] === "certificate" ? "certificate" : "resend");
   try { const r = await send(e.email, m.subject, m.text, att); await logMail(db, e, kind, items, r, by); return { ok: true, email: r, items, kind, sent_at: new Date().toISOString() }; }
-  catch (x) { await logMail(db, e, kind, items, "error", by, String((x as Error).message || x)); return { error: "Sending failed: " + String((x as Error).message || x), code: 500 }; }
+  catch (x) { await logMail(db, e, kind, items, "error", by, String((x as Error).message || x)); return { error: safe("resend_docs", x, "sending"), code: 500 }; }
 }
 // pro.ts (discount / scholarship / refund receipts) sends through the same path and lands in email_log too
 setMailer(async (db, e, kind, items, subject, text, by) => {
   try { const r = await send(e.email, subject, text); await logMail(db, e, kind, items, r, by); return { status: r }; }
-  catch (x) { const m = String((x as Error)?.message || x); await logMail(db, e, kind, items, "error", by, m); return { status: "error", error: m }; }
+  catch (x) { const m = String((x as Error)?.message || x); await logMail(db, e, kind, items, "error", by, m); logServerError("mailer", x); return { status: "error", error: SAFE.sending }; }
 });
 /** Daily: reminders around the due date (default 3 days before, on the day, 3 days after; set in the admin portal), then stop. */
 async function runReminders(db: any) {
@@ -311,7 +312,7 @@ async function processNextDocJob(db: any, enrollmentId: number, by: string | nul
       const err = String((x as Error).message || x).slice(0, 300);
       await logMail(db, e, "welcome", ["admission", "receipt"], "error", by, err);
       await db.from("doc_jobs").update({ status: "error", last_error: err, updated_at: new Date().toISOString() }).eq("id", job.id);
-      return { error: "Sending failed: " + err, code: 500, step: "welcome" };
+      return { error: safe("doc_job_welcome", x, "sending"), code: 500, step: "welcome" };
     }
     if (r === "sent") { await db.from("enrollments").update({ welcome_sent_at: new Date().toISOString() }).eq("id", enrollmentId); await logMail(db, e, "welcome", ["admission", "receipt"], "sent", by); }
     if (r === "off") await db.from("doc_jobs").update({ status: "skipped", last_error: "emails off", updated_at: new Date().toISOString() }).eq("id", job.id);
@@ -321,7 +322,7 @@ async function processNextDocJob(db: any, enrollmentId: number, by: string | nul
     const err = String((x as Error).message || x).slice(0, 300);
     await db.from("enrollments").update({ docs_error: err }).eq("id", enrollmentId);
     await db.from("doc_jobs").update({ status: "error", last_error: err, updated_at: new Date().toISOString() }).eq("id", job.id);
-    return { error: err, code: 500, step: job.kind };
+    return { error: safe("doc_job_" + job.kind, x, "doc"), code: 500, step: job.kind };
   }
 }
 async function docsStatus(db: any, enrollmentId: number) {
@@ -342,7 +343,7 @@ async function docsStatus(db: any, enrollmentId: number) {
 async function cleanupDocJobs(db: any, days = 30) {
   const cut = new Date(Date.now() - Math.max(1, days) * 864e5).toISOString();
   const r = await db.from("doc_jobs").delete().in("status", ["done", "skipped", "error"]).lt("updated_at", cut);
-  return { ok: !r.error, error: r.error?.message || null, older_than: cut };
+  return { ok: !r.error, error: r.error ? safe("cleanup_doc_jobs", r.error, "cleanup") : null, older_than: cut };
 }
 
 Deno.serve((req) => MAIL_CTX.run({ lastId: null }, () => serveReq(req)));
@@ -378,7 +379,7 @@ const serveReq = withAudit(async (req) => {
       const { data: c } = code ? await db.from("courses").select("name,fee_pkr,old_fee_pkr").eq("code", code).maybeSingle() : { data: null };
       const label = c?.name || (body.course ? String(body.course).slice(0, 120) : (body.level ? `German ${String(body.level).trim()}` : null));
       const ins = await db.from("enrollments").upsert({ email, full_name: name || null, course_code: code, course_label: label, receipt_url: receipt, sheet_row: Number(body.sheet_row) > 1 ? Math.floor(Number(body.sheet_row)) : null, source: "form", source_ref: String(body.ref || "").slice(0, 120) || null, phone: (String(body.phone || body.mobile || "").trim().slice(0, 30) || null) }, { onConflict: "source_ref", ignoreDuplicates: true }).select("id,confirmation_sent_at,student_id,batch_code").maybeSingle();
-      if (ins.error) return json({ error: ins.error.message }, 500);
+      if (ins.error) return json({ error: safe("intake", ins.error, "intake") }, 500);
       if (!ins.data) {
         const ex = await db.from("enrollments").select("student_id,batch_code").eq("source_ref", String(body.ref || "").slice(0, 120)).maybeSingle();
         return json({ ok: true, duplicate: true, student_id: ex.data?.student_id || null, batch_code: ex.data?.batch_code || null });
@@ -424,7 +425,7 @@ const serveReq = withAudit(async (req) => {
       if (!tok || req.headers.get("x-intake-token") !== tok) return json({ error: "forbidden" }, 403);
       const list = (Array.isArray(body.rows) ? body.rows : []).filter((r: any) => Number(r.sheet_row) > 1).slice(0, 2000)
         .map((r: any) => ({ sheet_row: Math.floor(Number(r.sheet_row)), email: String(r.email || "").toLowerCase().slice(0, 200), data: r.data || {}, updated_at: new Date().toISOString() }));
-      if (list.length) { const r = await db.from("registration_details").upsert(list, { onConflict: "sheet_row" }); if (r.error) return json({ error: r.error.message }, 500); }
+      if (list.length) { const r = await db.from("registration_details").upsert(list, { onConflict: "sheet_row" }); if (r.error) return json({ error: safe("details_sync", r.error, "details") }, 500); }
       return json({ ok: true, saved: list.length });
     }
     if (body.action === "docs_list") {
@@ -444,7 +445,7 @@ const serveReq = withAudit(async (req) => {
       const tok = env("AUTOMATION_TOKEN");
       if (!tok || req.headers.get("x-intake-token") !== tok) return json({ error: "forbidden" }, 403);
       const r = await db.from("enrollments").select("sheet_row,email,student_id,batch_code,invoice_no,certificate_no,certificate_code,certificate_revoked_at,certificate_hold").not("sheet_row", "is", null).order("sheet_row");
-      if (r.error) return json({ error: r.error.message }, 500);
+      if (r.error) return json({ error: safe("numbers", r.error, "numbers") }, 500);
       return json({ rows: r.data || [] });
     }
     if (body.action === "fees_feed") {
@@ -467,7 +468,7 @@ const serveReq = withAudit(async (req) => {
         const patch: Record<string, unknown> = { fee_pkr: fee, old_fee_pkr: old && old > fee ? old : null };
         if (days > 0 && days < 1000) patch.duration_days = days;
         const r = await db.from("courses").update(patch).eq("code", code);
-        if (r.error) return json({ error: r.error.message }, 500);
+        if (r.error) return json({ error: safe("sync_courses", r.error, "courses") }, 500);
         updated++;
       }
       return json({ ok: true, updated, unknown });
@@ -478,12 +479,12 @@ const serveReq = withAudit(async (req) => {
       const users: any[] = [];
       for (let page = 1; page < 50; page++) {
         const { data, error: ue } = await db.auth.admin.listUsers({ page, perPage: 1000 });
-        if (ue) return json({ error: "users: " + ue.message }, 500);
+        if (ue) return json({ error: safe("export", ue, "exportUsers") }, 500);
         users.push(...(data?.users || [])); if (!data || data.users.length < 1000) break;
       }
       const byId = new Map(users.map((u) => [u.id, u]));
       const pr = await db.from("profiles").select("*").order("created_at");
-      if (pr.error) return json({ error: "profiles: " + pr.error.message }, 500);
+      if (pr.error) return json({ error: safe("export", pr.error, "exportProfiles") }, 500);
       const profiles = pr.data || [];
       const accounts = profiles.map((p: any) => { const u: any = byId.get(p.id) || {}; return { email: u.email || "", username: p.username, full_name: p.full_name, country: p.country, phone: p.phone, role: p.role, created_at: p.created_at, email_confirmed: !!u.email_confirmed_at, last_sign_in_at: u.last_sign_in_at || "" }; });
       const names = new Map(profiles.map((p: any) => [p.id, p.username]));
@@ -511,7 +512,7 @@ const serveReq = withAudit(async (req) => {
         try {
           const r = await send(to, m.subject, m.text + "\n\n(This is a deliverability test message for Deutsch Für Alle. No student action is required.)", [{ filename: "dfa-deliverability-note.txt", content: note, contentType: "text/plain" }], { idempotencyKey: `deliverability/${to}/${Date.now()}` });
           return json({ ok: true, email: r, to, subject: m.subject });
-        } catch (x) { return json({ error: "Sending failed: " + String((x as Error).message || x) }, 500); }
+        } catch (x) { return json({ error: safe("deliverability_test", x, "sending") }, 500); }
       } if (body.action === "render_test") { const e = (await db.from("enrollments").select(ENR_SEL).eq("id", Number(body.id)).maybeSingle()).data; const t0 = Date.now(); const r = await buildOne(db, e, body.kind === "receipt" ? "receipt" : "admission", true); return json({ ok: true, ms: Date.now() - t0, bytes: r.bytes.length }); }
       if (body.action === "docs_status") return json(await docsStatus(db, Number(body.id)));
       if (body.action === "process_docs") { await enqueueDocJobs(db, Number(body.id)); const r: any = await processNextDocJob(db, Number(body.id), null); return json(r, r.code || 200); }
@@ -521,7 +522,7 @@ const serveReq = withAudit(async (req) => {
         const kind = body.kind === "receipt" ? "receipt" : "admission";
         if ((kind === "receipt" ? e.receipt_file : e.admission_file) && !body.rebuild) return json({ ok: true, kind, existed: true });
         try { await buildOne(db, e, kind); return json({ ok: true, kind }); }
-        catch (x) { const m = String((x as Error).message || x).slice(0, 300); await db.from("enrollments").update({ docs_error: m }).eq("id", e.id); return json({ error: m }, 500); }
+        catch (x) { const m = String((x as Error).message || x).slice(0, 300); await db.from("enrollments").update({ docs_error: m }).eq("id", e.id); return json({ error: safe("build_doc", x, "doc") }, 500); }
       }
       if (body.action === "settings_get") { const se = (await db.from("site_settings").select("value").eq("key", "send_emails").maybeSingle()).data; return json({ certificates: await imagesOn(db), emails: se?.value === "on", resend: !!env("RESEND_API_KEY"), smtp: !!env("ADMISSION_SMTP_PASS"), smtp_fallback: smtpFallbackOn(), forced: env("SEND_EMAILS") || null }); }
       if (body.action === "cleanup_doc_jobs") return json(await cleanupDocJobs(db, Number(body.days) > 0 ? Number(body.days) : 30));
@@ -533,7 +534,7 @@ const serveReq = withAudit(async (req) => {
         const bytes = decodeBase64(String(body.content_base64 || ""));
         if (!bytes.length) return json({ error: "empty file" }, 400);
         const up = await db.storage.from("documents").upload(path, bytes, { contentType: String(body.content_type || "application/octet-stream"), upsert: true });
-        if (up.error) return json({ error: up.error.message }, 500);
+        if (up.error) return json({ error: safe("put_internal_file", up.error, "file") }, 500);
         return json({ ok: true, path, bytes: bytes.length });
       }
       if (body.action === "purge_docs") {
@@ -551,7 +552,7 @@ const serveReq = withAudit(async (req) => {
         }
         if (linked.length) return json({ error: "refusing to delete paths still linked to enrollments/payments", linked }, 409);
         const rem = await db.storage.from("documents").remove(paths);
-        if (rem.error) return json({ error: rem.error.message }, 500);
+        if (rem.error) return json({ error: safe("purge_docs", rem.error, "purge") }, 500);
         return json({ ok: true, removed: paths });
       }
       if (body.action === "admin_gate_test") {
@@ -559,7 +560,7 @@ const serveReq = withAudit(async (req) => {
         const email = `qa.gate.${Date.now()}@example.com`;
         const password = `QaGate-${crypto.randomUUID()}!aA1`;
         const created = await db.auth.admin.createUser({ email, password, email_confirm: true, user_metadata: { full_name: "TEST Gate QA" } });
-        if (created.error || !created.data.user) return json({ error: "createUser: " + (created.error?.message || "failed") }, 500);
+        if (created.error || !created.data.user) return json({ error: safe("admin_gate_test", created.error || { message: "createUser returned no user" }, "gateTest", { step: "createUser" }) }, 500);
         const uid = created.data.user.id;
         try {
           await db.from("profiles").upsert({ id: uid, username: `qa_gate_${Date.now()}`, full_name: "TEST Gate QA", role: "student" });
@@ -567,17 +568,17 @@ const serveReq = withAudit(async (req) => {
           if (!anonKey) throw new Error("SUPABASE_ANON_KEY missing");
           const client = createClient(env("SUPABASE_URL"), anonKey, { auth: { persistSession: false, autoRefreshToken: false } });
           const link = await db.auth.admin.generateLink({ type: "magiclink", email });
-          if (link.error) return json({ error: "generateLink: " + link.error.message, uid }, 500);
+          if (link.error) return json({ error: safe("admin_gate_test", link.error, "gateTest", { step: "generateLink" }), uid }, 500);
           const emailOtp = (link.data as any)?.properties?.email_otp || (link.data as any)?.email_otp;
           const tokenHash = (link.data as any)?.properties?.hashed_token;
           let session = null as any;
           if (emailOtp) {
             const v = await client.auth.verifyOtp({ email, token: String(emailOtp), type: "email" });
-            if (v.error) return json({ error: "verifyOtp: " + v.error.message, uid }, 500);
+            if (v.error) return json({ error: safe("admin_gate_test", v.error, "gateTest", { step: "verifyOtp" }), uid }, 500);
             session = v.data.session;
           } else if (tokenHash) {
             const v = await client.auth.verifyOtp({ token_hash: String(tokenHash), type: "email" });
-            if (v.error) return json({ error: "verifyOtp hash: " + v.error.message, uid }, 500);
+            if (v.error) return json({ error: safe("admin_gate_test", v.error, "gateTest", { step: "verifyOtp hash" }), uid }, 500);
             session = v.data.session;
           } else {
             return json({ error: "generateLink returned no otp/token_hash", uid, keys: Object.keys((link.data as any)?.properties || {}) }, 500);
@@ -620,7 +621,7 @@ const serveReq = withAudit(async (req) => {
       if (!u.user.email_confirmed_at || !(await imagesOn(db))) return json({ error: "Your certificate will be available here once it is released." }, 403);
       const { data: e } = await db.from("enrollments").select(CERT_SEL).eq("email", String(u.user.email || "").toLowerCase()).eq("certificate_no", String(body.no || "")).is("certificate_revoked_at", null).maybeSingle();
       if (!e) return json({ error: "Certificate not found." }, 404);
-      try { return json({ ok: true, ...(body.fmt === "pdf" ? await certificatePdfUrls(db, e) : await certificateUrls(db, e)), code: e.certificate_code, no: e.certificate_no, name: e.full_name }); } catch (x) { return json({ error: "Could not prepare the certificate: " + String((x as Error).message || x) }, 500); }
+      try { return json({ ok: true, ...(body.fmt === "pdf" ? await certificatePdfUrls(db, e) : await certificateUrls(db, e)), code: e.certificate_code, no: e.certificate_no, name: e.full_name }); } catch (x) { return json({ error: safe("my_cert_file", x, "certificate") }, 500); }
     }
     if (body.action === "my_certificates") {
       // Student portal: the logged-in student's own certificates (matched by their confirmed email).
@@ -673,7 +674,7 @@ const serveReq = withAudit(async (req) => {
       if (total && first > total) first = total;
       patch.fee_total = total || null; patch.payment_plan = custom ? "custom" : two ? "two" : "full"; patch.installment_plan = plan; patch.reminder_stage = 0;
       const up = await db.from("enrollments").update(patch).eq("id", id).eq("status", "pending").select("*,courses(name)").maybeSingle();
-      if (up.error) return json({ error: up.error.message }, 400);
+      if (up.error) return json({ error: dbMessage("activate", up.error, "activate") }, 400);
       if (!up.data) return json({ error: "Not found or not pending" }, 404);
       let due: string | null = null;
       if (plan) due = planDue(plan, first);
@@ -683,7 +684,7 @@ const serveReq = withAudit(async (req) => {
         const existing = (await db.from("payments").select("id").eq("enrollment_id", id).eq("installment_no", 1).maybeSingle()).data;
         if (!existing) {
           const ins = await db.from("payments").insert({ enrollment_id: id, amount: first, paid_on: todayPk(), proof_url: pre?.receipt_url || null, invoice_no: up.data.invoice_no, installment_no: 1, installments: plan ? plan.length : two ? 2 : 1, is_final: first >= total, installment_label: plan ? payLabel(plan, 0, first) : null, method: payMethod(body.method), reference: cleanRef(body.reference), created_by: u.user.id });
-          if (ins.error && !/duplicate|unique/i.test(ins.error.message || "")) return json({ error: ins.error.message }, 400);
+          if (ins.error && !/duplicate|unique/i.test(ins.error.message || "")) return json({ error: dbMessage("activate", ins.error, "activate") }, 400);
         }
       }
       const e = (await db.from("enrollments").select(ENR_SEL).eq("id", id).maybeSingle()).data || up.data;
@@ -701,7 +702,7 @@ const serveReq = withAudit(async (req) => {
       const kind = body.kind === "receipt" ? "receipt" : "admission";
       if ((kind === "receipt" ? e.receipt_file : e.admission_file) && !body.rebuild) return json({ ok: true, kind, existed: true });
       try { await buildOne(db, e, kind); return json({ ok: true, kind }); }
-      catch (x) { const m = String((x as Error).message || x).slice(0, 300); await db.from("enrollments").update({ docs_error: m }).eq("id", e.id); return json({ error: "Could not create the " + (kind === "receipt" ? "fee receipt" : "admission form") + ": " + m }, 500); }
+      catch (x) { const m = String((x as Error).message || x).slice(0, 300); await db.from("enrollments").update({ docs_error: m }).eq("id", e.id); return json({ error: safe("build_doc", x, kind === "receipt" ? "receipt" : "admissionForm") }, 500); }
     }
     if (body.action === "welcome") {
       const id = Number(body.id);
@@ -712,14 +713,14 @@ const serveReq = withAudit(async (req) => {
       const d = docData(e, null, null);
       const m = welcome(e.full_name, e.courses?.name || e.course_label || "your course", fmt(e.start_date), fmt(e.end_date), { fee: String(d.feeText).replace(/ \(.*$/, ""), studentId: e.student_id, invoiceNo: e.invoice_no, batch: e.batch_code, courseEnd: d.end, paid: pkr(e.amount_paid), balance: e.balance_due > 0 ? pkr(e.balance_due) : "", due: e.due_date ? fmt(e.due_date) : "the date we agreed", next: nextText(e) });
       const att = [{ filename: `DFA Confirmation of Registration ${e.student_id}.pdf`, content: await fileBytes(db, "documents", e.admission_file), contentType: "application/pdf" }, { filename: `DFA Fee Receipt ${e.invoice_no}.pdf`, content: await fileBytes(db, "documents", e.receipt_file), contentType: "application/pdf" }];
-      let r = "off"; try { r = await send(e.email, m.subject, m.text, att, { idempotencyKey: `welcome/${e.id}/${e.invoice_no || e.id}` }); } catch (x) { await logMail(db, e, "welcome", ["admission", "receipt"], "error", u.user.id, String((x as Error).message || x)); return json({ error: "Sending failed: " + String((x as Error).message || x) }, 500); }
+      let r = "off"; try { r = await send(e.email, m.subject, m.text, att, { idempotencyKey: `welcome/${e.id}/${e.invoice_no || e.id}` }); } catch (x) { await logMail(db, e, "welcome", ["admission", "receipt"], "error", u.user.id, String((x as Error).message || x)); return json({ error: safe("welcome", x, "sending") }, 500); }
       if (r === "sent") { await db.from("enrollments").update({ welcome_sent_at: new Date().toISOString() }).eq("id", id); await logMail(db, e, "welcome", ["admission", "receipt"], "sent", u.user.id); }
       return json({ ok: true, email: r });
     }
     if (body.action === "certify") {
       const id = Number(body.id);
       const up = await db.from("enrollments").update({ certificate_issued_at: new Date().toISOString() }).eq("id", id).in("status", ["active", "expired"]).is("certificate_no", null).select("id,certificate_no,certificate_code").maybeSingle();
-      if (up.error) return json({ error: up.error.message }, 400);
+      if (up.error) return json({ error: dbMessage("certify", up.error, "certify") }, 400);
       if (!up.data) return json({ error: "Not found, not paid yet, or certificate already issued" }, 404);
       // QA2: optional "email the certificate"; always leaves an email_log row (sent / error / skipped with the reason)
       let email: any = null;
@@ -734,8 +735,8 @@ const serveReq = withAudit(async (req) => {
       const { data: e } = await db.from("enrollments").select("*,courses(name,level,duration_days,fee_pkr,old_fee_pkr)").eq("id", Number(body.id)).maybeSingle();
       if (!e || !e.invoice_no) return json({ error: "Documents are created when you click Payment received." }, 404);
       const kind = body.kind === "receipt" ? "receipt" : "admission";
-      if (kind === "receipt" && body.inv && body.inv !== e.invoice_no) { try { const r = await receiptByInv(db, e, String(body.inv)); return r ? json({ ok: true, name: e.full_name, ...r }) : json({ error: "Receipt not found." }, 404); } catch (x) { return json({ error: "Could not create the receipt: " + String((x as Error).message || x) }, 500); } }
-      if (!(kind === "receipt" ? e.receipt_file : e.admission_file) || body.rebuild) { try { await buildOne(db, e, kind); } catch (x) { return json({ error: "Could not create the document: " + String((x as Error).message || x) }, 500); } }
+      if (kind === "receipt" && body.inv && body.inv !== e.invoice_no) { try { const r = await receiptByInv(db, e, String(body.inv)); return r ? json({ ok: true, name: e.full_name, ...r }) : json({ error: "Receipt not found." }, 404); } catch (x) { return json({ error: safe("doc_file_admin", x, "receipt") }, 500); } }
+      if (!(kind === "receipt" ? e.receipt_file : e.admission_file) || body.rebuild) { try { await buildOne(db, e, kind); } catch (x) { return json({ error: safe("doc_file_admin", x, "doc") }, 500); } }
       const path = kind === "receipt" ? e.receipt_file : e.admission_file;
       if (!path) return json({ error: "Document file missing." }, 404);
       return json({ ok: true, name: e.full_name, ...(await signed(db, path, docName(e, kind))) });
@@ -744,7 +745,7 @@ const serveReq = withAudit(async (req) => {
       // Admin preview works even before images are switched on for students.
       const { data: e } = await db.from("enrollments").select(CERT_SEL).eq("id", Number(body.id)).maybeSingle();
       if (!e || !e.certificate_no) return json({ error: "No certificate yet" }, 404);
-      try { return json({ ok: true, ...(body.fmt === "pdf" ? await certificatePdfUrls(db, e) : await certificateUrls(db, e)), public: await imagesOn(db), code: e.certificate_code, no: e.certificate_no, name: e.full_name }); } catch (x) { return json({ error: "Could not create the certificate image: " + String((x as Error).message || x) }, 500); }
+      try { return json({ ok: true, ...(body.fmt === "pdf" ? await certificatePdfUrls(db, e) : await certificateUrls(db, e)), public: await imagesOn(db), code: e.certificate_code, no: e.certificate_no, name: e.full_name }); } catch (x) { return json({ error: safe("cert_file_admin", x, "certImage") }, 500); }
     }
     if (body.action === "cert_images_status") return json({ public: await imagesOn(db) });
     if (body.action === "settings_get") { const se = (await db.from("site_settings").select("value").eq("key", "send_emails").maybeSingle()).data; return json({ certificates: await imagesOn(db), emails: se?.value === "on", resend: !!env("RESEND_API_KEY"), smtp: !!env("ADMISSION_SMTP_PASS"), smtp_fallback: smtpFallbackOn(), forced: env("SEND_EMAILS") || null }); }
@@ -756,13 +757,13 @@ const serveReq = withAudit(async (req) => {
     }
     if (body.action === "cert_hold") {
       const up = await db.from("enrollments").update({ certificate_hold: !!body.hold }).eq("id", Number(body.id)).select("id").maybeSingle();
-      if (up.error || !up.data) return json({ error: up.error?.message || "Not found" }, 400);
+      if (up.error || !up.data) return json({ error: up.error ? dbMessage("cert_hold", up.error, "save") : "Not found" }, 400);
       return json({ ok: true, hold: !!body.hold });
     }
     if (body.action === "cert_revoke") {
       if (!body.undo && String(body.reason || "").trim().length < 3) return json({ error: "Write a short reason (it is kept in the activity log).", code: "reason" }, 400);
       const up = await db.from("enrollments").update({ certificate_revoked_at: body.undo ? null : new Date().toISOString(), certificate_hold: !body.undo }).eq("id", Number(body.id)).not("certificate_no", "is", null).select("id").maybeSingle();
-      if (up.error || !up.data) return json({ error: up.error?.message || "No certificate to revoke" }, 400);
+      if (up.error || !up.data) return json({ error: up.error ? dbMessage("cert_revoke", up.error, "revoke") : "No certificate to revoke" }, 400);
       return json({ ok: true });
     }
     if (body.action === "status") return json({ sending: (await sendingOn()) ? "on" : "off" });
@@ -804,16 +805,16 @@ const serveReq = withAudit(async (req) => {
       // installment_no is the payment's running number (unique per student, so two saves at the same moment can't both win);
       // with a plan the receipt label says which installment(s) the money covers.
       const ins = await db.from("payments").insert({ enrollment_id: id, amount, paid_on: paidOn, proof_url: proof, installment_no: n, installments: Math.max(planCount(e), n), is_final: fin, installment_label: plan ? payLabel(plan, before, after) : null, method: payMethod(body.method), reference: cleanRef(body.reference), created_by: u.user.id }).select("*").single();
-      if (ins.error) return json({ error: /duplicate|unique/i.test(ins.error.message || "") ? "Another payment was just saved for this student. Reload the page and check before adding it again." : ins.error.message }, ins.error && /duplicate|unique/i.test(ins.error.message || "") ? 409 : 400);
+      if (ins.error) { const dup = /duplicate|unique/i.test(ins.error.message || ""); return json({ error: dup ? "Another payment was just saved for this student. Reload the page and check before adding it again." : dbMessage("record_payment", ins.error, "payment") }, dup ? 409 : 400); }
       // The database keeps amount_paid = sum of live payments (trigger payments_sync_amount_paid), so read the total it just set.
       const rr = await db.from("enrollments").select("amount_paid").eq("id", id).maybeSingle();
       const st = settle({ plan, feeTotal: e.fee_total, amount, readOk: !rr.error && !!rr.data, sumAfter: Number(rr.data?.amount_paid) });
       // Re-read failed or can't include this payment: don't send a receipt from a wrong total.
-      if (st.bad) return json({ ok: true, payment: ins.data, email: "not sent", warning: "Payment saved; reload and check" + (rr.error ? " (" + rr.error.message + ")" : "") + "." });
+      if (st.bad) return json({ ok: true, payment: ins.data, email: "not sent", warning: rr.error ? safe("record_payment", rr.error, "paymentReload", { step: "reread" }) : SAFE.paymentReload });
       if (st.over) {
         // Another payment landed meanwhile and this one would take the total above the fee: undo it (the trigger re-totals on delete).
         const del = await db.from("payments").delete().eq("id", ins.data.id);
-        if (del.error) return json({ error: "This payment would take the total above the fee, but it could not be removed: the payment row " + (ins.data.invoice_no || ins.data.id) + " still exists. Reload, check the payments and delete the extra one before doing anything else. (" + del.error.message + ")" }, 500);
+        if (del.error) { logServerError("record_payment", del.error, { step: "undo_over_fee", payment: ins.data.id }); return json({ error: "This payment would take the total above the fee, but it could not be removed: the payment row " + (ins.data.invoice_no || ins.data.id) + " still exists. Reload, check the payments and delete the extra one before doing anything else." }, 500); }
         return json({ error: "Another payment was just saved for this student, and this one would take the total above the fee. Reload the page and check the balance." }, 409);
       }
       before = st.before; after = st.after;
@@ -829,9 +830,9 @@ const serveReq = withAudit(async (req) => {
       if (plan) { const nd = planDue(plan, after); upd.due_date = nd; if (!st.fin && nd === (e.due_date ? String(e.due_date).slice(0, 10) : null)) upd.reminder_stage = e.reminder_stage || 0; e.due_date = nd; }
       const warnings: string[] = [];
       const du = await db.from("enrollments").update(upd).eq("id", id).eq("amount_paid", after);
-      if (du.error) warnings.push("Payment saved, but the due date and reminders were not saved: " + du.error.message + ". Reload and check the due date.");
+      if (du.error) warnings.push(safe("record_payment", du.error, "dueLost", { step: "due_date" }));
       e.amount_paid = after; e.balance_due = Math.max((e.fee_total || 0) - after, 0);
-      let rc: any = null; try { rc = await buildPaymentReceipt(db, e, ins.data, before); } catch (x) { return json({ ok: true, payment: ins.data, warning: [...warnings, "Payment saved, but the receipt could not be created: " + String((x as Error).message || x)].join(" ") }); }
+      let rc: any = null; try { rc = await buildPaymentReceipt(db, e, ins.data, before); } catch (x) { return json({ ok: true, payment: ins.data, warning: [...warnings, safe("record_payment", x, "paymentNoReceipt", { step: "receipt" })].join(" ") }); }
       let mail = "not sent";
       if (body.email !== false) {
         const m = receiptMail(e.full_name, e.courses?.name || e.course_label || "course", pkr(amount), ins.data.invoice_no, e.balance_due > 0 ? pkr(e.balance_due) : "", e.due_date ? fmt(e.due_date) : "", nextText(e));
@@ -864,7 +865,7 @@ const serveReq = withAudit(async (req) => {
       const due = planDue(np.plan!, paid);
       const same = due === (e.due_date ? String(e.due_date).slice(0, 10) : null);
       const up = await db.from("enrollments").update({ installment_plan: np.plan, payment_plan: "custom", due_date: due, reminder_stage: !due ? 3 : same ? (e.reminder_stage || 0) : 0 }).eq("id", id).eq("amount_paid", paid).select("id").maybeSingle();
-      if (up.error) return json({ error: up.error.message }, 400);
+      if (up.error) return json({ error: dbMessage("set_plan", up.error, "plan") }, 400);
       if (!up.data) return json({ error: "Reload, a payment was just recorded." }, 409);
       pingSheets(); return json({ ok: true, due_date: due });
     }
@@ -919,7 +920,7 @@ const serveReq = withAudit(async (req) => {
       // Optimistic lock via student_info_lock_update: PostgREST .eq(jsonb) cannot be used (it sends [object Object]).
       const up = await studentInfoLockUpdate(db, e.id, e.student_info, patch);
       if (studentInfoWriteConflict(up)) return json({ error: STUDENT_INFO_CONFLICT, code: "conflict" }, 409);
-      if (up.error) return json({ error: up.error?.message || "Could not save." }, 400);
+      if (up.error) return json({ error: dbMessage("student_info_save", up.error, "save") }, 400);
       await db.from("enrollment_audit").insert({ enrollment_id: e.id, kind: "student_info", reason: String(body.reason || "").trim().slice(0, 300) || null, old_values: ch.old, new_values: ch.new, changed_by: u.user.id });
       pingSheets();
       return json(shapeStudentInfoSave({ ok: true, changed: Object.keys(ch.new), effective: after, regen: !!e.invoice_no || certRedo, certificate: certRedo }, role, perms));
@@ -941,7 +942,7 @@ const serveReq = withAudit(async (req) => {
           for (const x of pays) { if (x.invoice_no === inv) { p = x; break; } before += Number(x.amount) || 0; }
           if (p.invoice_no === e.invoice_no) await buildOne(db, e, "receipt"); else await buildPaymentReceipt(db, e, p, before);
         }
-      } catch (x) { return json({ error: "Could not create " + (t === "admission" ? "the admission form" : t === "certificate" ? "the certificate" : "receipt " + t.slice(8)) + ": " + String((x as Error).message || x).slice(0, 200) }, 500); }
+      } catch (x) { return json({ error: safe("regen_docs", x, t === "admission" ? "admissionForm" : t === "certificate" ? "certificate" : "receipt", { target: t }) }, 500); }
       return json({ ok: true, built: t, remaining: targets.filter((x) => !done.has(x)).length - 1 });
     }
     if (body.action === "payment_correct") {
@@ -972,7 +973,7 @@ const serveReq = withAudit(async (req) => {
       if (u1.error) {
         // payments_refund_guard (migration 20261125140000): the payment can't drop below the live refunds
         if (isRefundGuard(u1.error)) return json({ error: "This payment has refunds against it. Void the refund first.", code: "refund_guard" }, 409);
-        return json({ error: "Could not update the payment: " + u1.error.message }, 500);
+        return json({ error: safe("payment_correct", u1.error, "paymentUpdate") }, 500);
       }
       if (!u1.data) return json({ error: "This payment was changed by someone else just now. Reload the page and check it before correcting again." }, 409);
       // 2) re-read what the database now holds (another payment may have landed at the same moment)
@@ -986,7 +987,7 @@ const serveReq = withAudit(async (req) => {
       const due = plan ? planDue(plan, paidNow) : fee && paidNow >= fee ? null : (now?.due_date ? String(now.due_date).slice(0, 10) : null);
       const fin = !!fee && paidNow >= fee, oldDue = now?.due_date ? String(now.due_date).slice(0, 10) : null;
       const w = await db.from("enrollments").update({ due_date: due, reminder_stage: fin ? 3 : due === oldDue ? (now?.reminder_stage || 0) : 0, ...(p.invoice_no === e.invoice_no ? { receipt_file: null } : {}) }).eq("id", id).select("id").maybeSingle();
-      if (w.error) warnings.push("The due date could not be updated: " + w.error.message);
+      if (w.error) warnings.push(safe("payment_correct", w.error, "dueNotUpdated", { step: "due_date" }));
       // 3) later receipts show "paid earlier" and the balance, so they are re-issued too (labels recomputed)
       for (const r of rc.rows) {
         const x = all.find((y) => y.id === r.id); if (!x || x.id === pid) continue;
@@ -1042,6 +1043,6 @@ const serveReq = withAudit(async (req) => {
     }
     return json({ error: "unknown action" }, 400);
   } catch (e) {
-    return json({ error: "Server error: " + String((e as Error)?.message || e).slice(0, 200) }, 500);
+    return json({ error: safe("unhandled", e, "server") }, 500);
   }
 });

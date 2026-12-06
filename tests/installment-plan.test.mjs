@@ -167,10 +167,10 @@ assert.ok(rp.includes('update({ is_final: st.fin, installment_label: st.label })
 assert.ok(rp.includes('before = st.before; after = st.after;') && rp.includes('buildPaymentReceipt(db, e, ins.data, before)'), 'receipt uses the fresh before');
 assert.ok(rp.includes('.eq("id", id).eq("amount_paid", after);') && !rp.includes('could not be updated'), 'due date/reminders set only while the total is unchanged; a newer request wins quietly (amount_paid is owned by the DB trigger)');
 assert.ok(rp.includes('readOk: !rr.error && !!rr.data, sumAfter: Number(rr.data?.amount_paid)'), 'total re-read (set by the DB trigger) error is checked');
-assert.ok(/if \(st\.bad\) return json\(\{ ok: true[^\n]*Payment saved; reload and check/.test(rp), 'bad re-read: ok + warning, before any amount_paid write');
+assert.ok(/if \(st\.bad\) return json\(\{ ok: true[^\n]*SAFE\.paymentReload/.test(rp), 'bad re-read: ok + warning, before any amount_paid write');
 assert.ok(rp.indexOf('if (st.bad)') < rp.indexOf('from("enrollments").update(upd)') && rp.indexOf('if (st.bad)') < rp.indexOf('buildPaymentReceipt'), 'bad re-read skips update and receipt');
 assert.ok(!/amount_paid:\s*after/.test(rp), 'record_payment never writes amount_paid');
-assert.ok(/const del = await db\.from\("payments"\)\.delete\(\)\.eq\("id", ins\.data\.id\);\s*if \(del\.error\) return json\(\{ error: [^\n]*still exists/.test(rp), 'rollback delete error says the row still exists');
+assert.ok(/const del = await db\.from\("payments"\)\.delete\(\)\.eq\("id", ins\.data\.id\);\s*if \(del\.error\) \{ logServerError\([^\n]*return json\(\{ error: [^\n]*still exists/.test(rp), 'rollback delete error says the row still exists');
 assert.ok(sp.includes('reminder_stage: !due ? 3 : same ? (e.reminder_stage || 0) : 0'), 'set_plan keeps the reminder stage when the due date stays');
 assert.ok(idx.includes('installment_label: plan ? payLabel(plan, 0, first) : null, method: payMethod(body.method)'));
 assert.ok(read('supabase/functions/admission/docs.ts').includes('pay?.installment_label ?'));
