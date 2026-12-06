@@ -73,7 +73,7 @@ assert.ok(/localStorage\.getItem\('dfa-adm-privacy'\)!=='0'\}catch\(e\)\{return 
 assert.ok(/>REVOKED<\/span>/.test(ver) && /x\.certificate_no\?' '\+E\(x\.certificate_no\)/.test(ver));
 
 // versions bumped
-assert.ok(/dfa-admin-pro\.css\?v=7/.test(html) && /dfa-auth\.js\?v=47/.test(html) && /dfa-admin-pro\.js\?v=10/.test(html) && /dfa-admin\.js\?v=57/.test(html));
+assert.ok(/dfa-admin-pro\.css\?v=7/.test(html) && /dfa-auth\.js\?v=47/.test(html) && /dfa-admin-pro\.js\?v=11/.test(html) && /dfa-admin\.js\?v=57/.test(html));
 // no private contacts in the new UI text
 for (const s of [adm, pro, auth, ver]) assert.ok(!/deutschfuraalle@|wa\.me\/92|\+92 ?3\d{2}/.test(s));
 console.log('admin-qa2-ui: all checks passed');

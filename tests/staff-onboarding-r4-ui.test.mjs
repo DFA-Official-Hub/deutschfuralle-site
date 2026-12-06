@@ -79,9 +79,9 @@ const submit = async (t, pw, pw2 = pw) => { const f = t.app.form; f.pw.value = p
 { const t = page(''); await flush(); assert.ok(t.app.innerHTML.includes('Welcome back')); assert.equal(t.calls.verify.length, 0); }
 { const t = page('?mode=reset', { preSession: true }); await flush(); assert.ok(t.app.innerHTML.includes('Choose a new password')); }
 // source guards: nothing in the invite path depends on PKCE or puts a token anywhere
-assert.ok(/verifyOtp\(\{token_hash:th,type:'invite'\}\)/.test(acc) && !/exchangeCodeForSession/.test(acc));
+assert.ok(/verifyOtp\(\{token_hash:th,type:typ\}\)/.test(acc) && /typ=qs.get\('type'\)==='recovery'\?'recovery':'invite'/.test(acc) && !/exchangeCodeForSession/.test(acc));
 assert.ok(/history\.replaceState\(null,'',location\.pathname\+'\?mode=invite'\)/.test(acc));
-assert.ok(rd('account.html').includes('dfa-account.js?v=44'), 'account.js cache-bust bumped');
+assert.ok(rd('account.html').includes('dfa-account.js?v=45'), 'account.js cache-bust bumped');
 
 // ---- 6. Add student button: only drawn with add_students, and its binding is null-guarded
 assert.ok(/can\('add_students'\)\?'<button type="button" class="btn outline sm" id="enadd"/.test(pro), 'the button is drawn only with add_students');
@@ -110,5 +110,25 @@ assert.ok(!direct(adm).concat(direct(pro)).some((s) => /enadd|data-p=export|data
   assert.ok(/presets could not be loaded/.test(dlg), 'a failed load still explains itself and keeps None usable'); }
 // ---- 8. cache versions
 const html = rd('admin.html');
-assert.ok(html.includes('dfa-admin-pro.css?v=7') && html.includes('dfa-admin-pro.js?v=10') && html.includes('dfa-admin.js?v=57') && html.includes('dfa-auth.js?v=47'));
+assert.ok(html.includes('dfa-admin-pro.css?v=7') && html.includes('dfa-admin-pro.js?v=11') && html.includes('dfa-admin.js?v=57') && html.includes('dfa-auth.js?v=47'));
+
+// ---- 9. resend of a confirmed invite uses type=recovery on the same Set-your-password step
+{ const t = page('?mode=invite&token_hash=HASH456&type=recovery'); await flush();
+  eq(t.calls.verify, [{ token_hash: 'HASH456', type: 'recovery' }], 'a resend token is exchanged as recovery');
+  assert.ok(t.app.innerHTML.includes('Set your password') && t.app.innerHTML.includes('Welcome, Sara.'), 'still lands on Set your password'); }
+
+// ---- 10. Accounts: Resend invite is shown only on pending invites, confirms, and never receives a link back
+{ const acc = pro.slice(pro.indexOf('async function accountsTab'), pro.indexOf('function staffInviteDlg'));
+  assert.ok(/a\.pending_invite\?' <span class="adm-tag"'\+T\('invitePending'\)\+'>Invite pending<\/span>'/.test(acc), 'Invite pending tag');
+  assert.ok(/a\.pending_invite\?'<button type="button" class="btn outline sm" data-ac="resend"'\+T\('inviteResend'\)\+'>Resend invite<\/button>'/.test(acc), 'Resend invite button is gated on pending_invite');
+  assert.ok(/inv\('pro_staff_invite_resend',\{user_id:u\}\)/.test(acc));
+  assert.ok(/confirm\('Send a new invite email to '\+\(a\.full_name\|\|a\.username\|\|'this person'\)\+'\?\\n\\nThe previous link will stop working\.'\)/.test(acc));
+  assert.ok(/toast\('A new invite email is on its way\.'\)/.test(acc));
+  assert.ok(!/token_hash|hashed_token|action_link/.test(acc), 'the Accounts UI never touches the link'); }
+{ const fn = rd('supabase/functions/admission/pro.ts');
+  const inv = fn.slice(fn.indexOf('a === "pro_staff_invite"'), fn.indexOf('a === "pro_staff_invite_resend"'));
+  assert.ok(/This email already has an invite\. Use Resend invite on their row in the list below\./.test(inv));
+  const rs = fn.slice(fn.indexOf('a === "pro_staff_invite_resend"'), fn.indexOf('a === "pro_staff_perms"'));
+  assert.ok(/return json\(\{ ok: true, resent: true \}\)/.test(rs) && !/tokenHash|hashed_token|link/.test(rs.split('return json({ ok: true, resent: true })')[1] || 'return json({ ok: true, resent: true })'), 'resend response has no link'); }
+
 console.log('staff-onboarding-r4-ui: all checks passed');

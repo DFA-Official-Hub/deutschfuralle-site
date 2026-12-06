@@ -106,8 +106,8 @@ sb.auth.onAuthStateChange(function(ev){if(ev==='PASSWORD_RECOVERY'){recovering=t
 /* Staff invite (R4): the email links to account.html?mode=invite&token_hash=…. The token is exchanged here (verifyOtp), so it works in any browser (no PKCE verifier
    needed), the address bar is cleaned straight away, and the person lands on "Set your password" instead of the log in form. */
 var INVITE_MSG='This invite link has expired or was already used. Use \u201cForgot your password?\u201d below to get a new link, or write to us.';
-async function startInvite(){var th=qs.get('token_hash');
- if(th){app.innerHTML='<h2>Checking your invite\u2026</h2><p class="ac-lead">One moment.</p>';var r=await sb.auth.verifyOtp({token_hash:th,type:'invite'});try{history.replaceState(null,'',location.pathname+'?mode=invite')}catch(e){}
+async function startInvite(){var th=qs.get('token_hash'),typ=qs.get('type')==='recovery'?'recovery':'invite';
+ if(th){app.innerHTML='<h2>Checking your invite\u2026</h2><p class="ac-lead">One moment.</p>';var r=await sb.auth.verifyOtp({token_hash:th,type:typ});try{history.replaceState(null,'',location.pathname+'?mode=invite')}catch(e){}
   if(r.error||!(r.data&&r.data.session)){await show('login');return msg(INVITE_MSG)}}
  var s=(await sb.auth.getSession()).data.session;if(!s){await show('login');return msg(INVITE_MSG)}
  INVITE_NAME=String((s.user.user_metadata||{}).full_name||'').trim().split(/\s+/)[0];show('invite')}

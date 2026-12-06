@@ -12,7 +12,7 @@ import { withAudit } from "./audit.ts";
 import { allowed, denyMessage, parsePerms, parseOffsets, stageFor, isPaused, cleanRef, verifySvix, deliveryFrom, confirmOk, CONFIRM_WORDS, redactDocs, redactMailRows, isRefundGuard, shapeStudentInfoGet, shapeStudentInfoSave, staffInfoSaveError, mergeStaffStudentInfo, studentInfoLockUpdate, studentInfoWriteConflict, STUDENT_INFO_CONFLICT, type StaffPerms } from "./prologic.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalize as normPlan, next as nextInst, planCount, lockedRows, checkLocked, payLabel, settle, method as payMethod, type Inst } from "./plan.ts";
-import { resendPlan, INVITE_REPLY_TO } from "./prologic.ts";
+import { resendPlan } from "./prologic.ts";
 const CERT_SEL = "id,full_name,course_label,start_date,end_date,status,student_id,batch_code,certificate_no,certificate_code,certificate_issued_at,certificate_revoked_at,certificate_file,courses(name,level,duration_days)";
 async function imagesOn(db: any) { const { data } = await db.from("site_settings").select("value").eq("key", "certificate_images_public").maybeSingle(); return data?.value === "on"; }
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-intake-token, x-region", "Access-Control-Allow-Methods": "POST, OPTIONS" };
@@ -216,9 +216,9 @@ async function send(to: string, subject: string, text: string, attachments: Mail
   if (env("ADMISSION_SMTP_PASS")) return await sendViaSmtp(to, subject, text, attachments, opts);
   return "off";
 }
-/** Staff invite: same sender as every other DFA email (admission@mail.deutschfuralle.com), Reply-To the admission inbox, sent even if the student-email switch is off. */
+/** Staff invite: same sender and Reply-To as every other DFA email (Resend: admission@mail.deutschfuralle.com; see FREEMAIL_FORGED_REPLYTO). Sent even if the student-email switch is off. */
 setInviteMailer(async (to, subject, text) => {
-  try { return await send(to, subject, text, [], { replyTo: INVITE_REPLY_TO, always: true }); }
+  try { return await send(to, subject, text, [], { always: true }); }
   catch (x) { console.error(JSON.stringify({ ev: "invite_mail_error", message: String((x as Error)?.message || x).slice(0, 300) })); return "error"; }
 });
 /** Resolve student phone from registration_details / profiles and persist on enrollments.phone. */

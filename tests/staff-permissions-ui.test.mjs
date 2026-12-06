@@ -29,7 +29,8 @@ assert.ok(/data-ac="perms"/.test(pro) && /Permissions/.test(pro));
 assert.ok(/generateLink\(\{ type: "invite"/.test(fn));
 assert.ok(/action === "pro_staff_invite"/.test(fn) || /a === "pro_staff_invite"/.test(fn));
 assert.ok(/a === "pro_staff_perms"/.test(fn) && /a === "pro_staff_disable"/.test(fn));
-assert.equal(/password/i.test(fn.slice(fn.indexOf('pro_staff_invite'), fn.indexOf('pro_staff_perms'))), false, 'invite path must not mention a password');
+{ const inv = fn.slice(fn.indexOf('a === "pro_staff_invite"'), fn.indexOf('a === "pro_staff_perms"'));
+  assert.equal(/password\s*[:=]|temporary password|one-time password|hashed_password|encrypted_password/i.test(inv), false, 'invite path must not set, return or log a password'); }
 assert.ok(/Invited \$\{name\} as staff \(preset: \$\{label\}/.test(fn));
 { const inv = fn.slice(fn.indexOf('a === "pro_staff_invite"'), fn.indexOf('a === "pro_staff_perms"')); const out = inv.split('\n').filter((l) => /return json\(\{ ok: true/.test(l)).join('\n'); assert.ok(/invited: true, emailed: true, preset:/.test(out) && !/action_link|hashed_token|tokenHash|email_otp|properties|link/i.test(out), 'invite responses carry no link or secret'); }
 assert.ok(/They will get an email to set their own password\. No password is shown here/.test(pro));
