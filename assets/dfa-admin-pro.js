@@ -4,6 +4,8 @@
 (function(){
 'use strict';
 window.ADMPRO=function(A){
+/* R6b: document listeners are registered once per key (a re-init replaces them, so they never pile up) */
+function docOn(k,type,fn){var R=window.__admProL||(window.__admProL={});if(R[k])document.removeEventListener(R[k][0],R[k][1]);R[k]=[type,fn];document.addEventListener(type,fn)}
 var sb=A.sb,E=A.E,T=A.T,lab=A.lab,dlg=A.dlg,toast=A.toast,pk=A.pk,d=A.d,today=A.today,H=A.H,ADMIN=A.role==='admin';
 function can(k){if(ADMIN)return true;var p=FLAGS.perms||A.perms;return !!(p&&p[k]&&!p.disabled)}
 /* R5 money gate: fees, payments, balances, dues and refunds are for admins and staff with record_payments or discounts_refunds. The server omits them for everyone else; the UI leaves their places out instead of showing blanks. */
@@ -133,7 +135,7 @@ function rmask(masked,kind,id){if(!masked)return '';
  if(!can('see_contacts'))return '<span class="adm-mask adm-mask-ro" title="Hidden for privacy. Ask an admin if you need contact details.">'+E(masked)+'</span>';
  return '<button type="button" class="adm-mask" data-rid="'+(+id)+'" data-f="'+(kind==='email'?'email':'phone')+'" data-m="'+E(masked)+'" aria-label="Show hidden '+kind+'" title="Hidden for privacy. Click to show it (this is saved in the activity log with your name).">'+E(masked)+'</button>'}
 function reveal(id,field,why){if(!can('see_contacts'))return Promise.reject(new Error('You cannot see contact details. Ask an admin.'));return inv('pro_reveal',{id:id,field:field,why:why||''}).then(function(r){if(r.data&&r.data.ok)return r.data.value||'';throw new Error(err(r,'Could not show it.'))})}
-document.addEventListener('click',async function(ev){var b=ev.target.closest&&ev.target.closest('.adm-mask');if(!b)return;ev.preventDefault();
+docOn('p1','click',async function(ev){var b=ev.target.closest&&ev.target.closest('.adm-mask');if(!b)return;ev.preventDefault();
  if(b.dataset.rid&&b.dataset.full==null){if(b.disabled)return;b.disabled=true;try{b.dataset.full=await reveal(+b.dataset.rid,b.dataset.f,'card')}catch(e){b.disabled=false;return alert(e.message)}b.disabled=false}
  var on=b.classList.toggle('on');b.textContent=on?b.dataset.full:b.dataset.m});
 /* QA2: contacts are hidden on screen by default; an admin can untick "Hide contacts" (remembered on this browser). */
@@ -165,7 +167,7 @@ async function batches(force){if(BATCHES&&!force)return BATCHES;if(BATCHESp&&!fo
 var TABC={};
 function tabCache(k,fn,force){var c=TABC[k];if(!force&&c&&Date.now()-c.at<120000)return Promise.resolve(c.r);return Promise.resolve(fn()).then(function(r){if(r&&!r.error&&!(r.data&&r.data.error))TABC[k]={at:Date.now(),r:r};return r})}
 function freshNote(k){var c=TABC[k];return '<p class="adm-mut adm-fresh">'+(c?'Updated '+new Date(c.at).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})+' · ':'')+'<button type="button" class="adm-lnk" data-refresh="'+k+'" title="Load the latest data now.">Refresh</button></p>'}
-document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('[data-refresh]');if(!b)return;var k=b.dataset.refresh;delete TABC[k];if(k==='batches')BATCHES=null;var t=TABS2[k];if(t)t()});
+docOn('p2','click',function(ev){var b=ev.target.closest&&ev.target.closest('[data-refresh]');if(!b)return;var k=b.dataset.refresh;delete TABC[k];if(k==='batches')BATCHES=null;var t=TABS2[k];if(t)t()});
 var TABS2={};
 /* a slow answer for a tab the admin already left is dropped instead of painting over the new tab */
 function onTab(t){var s=document.querySelector('.adm-tabs [aria-selected="true"]');return !s||s.dataset.t===t}
@@ -302,8 +304,8 @@ async function decorate(B,rows,PAYS,refresh){if(!rows.length)return;var ids=rows
  if(!B._proWired){B._proWired=true;B.addEventListener('click',function(ev){var el=ev.target.closest&&ev.target.closest('[data-p]');if(!el||el.tagName==='SELECT'||!B.contains(el))return;var card=el.closest('.adm-card');if(!card||!card._x)return;var dm=el.closest('details.adm-more');if(dm)dm.open=false;cardAction(el.dataset.p,el,card,B._refresh)});
   B.addEventListener('change',function(ev){var el=ev.target;if(el.dataset&&el.dataset.p==='batch'){var card=el.closest('.adm-card');var cid=card._x.id;assignBatch([cid],el.value||null,function(){return B._refreshOne?B._refreshOne(cid):B._refresh()},function(){el.value=card._x.batch_id||''})}})}
  B._refresh=refresh;B._pays=PAYS}
-document.addEventListener('click',function(ev){document.querySelectorAll('details.adm-more[open]').forEach(function(dm){if(!dm.contains(ev.target))dm.open=false})});
-document.addEventListener('keydown',function(ev){if(ev.key==='Escape')document.querySelectorAll('details.adm-more[open]').forEach(function(dm){dm.open=false})});
+docOn('p3','click',function(ev){document.querySelectorAll('details.adm-more[open]').forEach(function(dm){if(!dm.contains(ev.target))dm.open=false})});
+docOn('p4','keydown',function(ev){if(ev.key==='Escape')document.querySelectorAll('details.adm-more[open]').forEach(function(dm){dm.open=false})});
 
 async function assignBatch(ids,bid,after,undo,force){var r=await inv('pro_assign_batch',{ids:ids,batch_id:bid?+bid:null,force:!!force});
  if(r.data&&r.data.ok){toast(bid?'Batch saved':'Removed from batch');invalidate();after&&after();return true}
@@ -389,7 +391,7 @@ async function activityTab(){var B=body(),S={kind:'',from:'',to:'',rows:[],q:''}
  function draw(){var q=S.q.toLowerCase(),rows=q?S.rows.filter(function(r){return (r.summary+' '+(r.actor_name||'')+' '+(r.student?r.student.full_name+' '+r.student.student_id:'')).toLowerCase().indexOf(q)>=0}):S.rows;var L=B.querySelector('#acl');
   L.innerHTML=rows.length?'<div class="adm-scroll"><table class="adm"><thead><tr><th>When (PKT)</th><th>Who</th><th>Student</th><th>What</th></tr></thead><tbody>'+actRows(rows,true)+'</tbody></table></div>'+(S.more?'<p><button type="button" class="btn outline sm" id="acm"'+T('actMore')+'>Load older</button></p>':''):'<p class="adm-mut">No activity found.</p>';var mb=L.querySelector('#acm');if(mb)mb.onclick=function(){load(true)}}
  B.querySelector('#ack').onchange=function(){S.kind=this.value;load()};B.querySelector('#acf').onchange=function(){S.from=this.value;load()};B.querySelector('#act').onchange=function(){S.to=this.value;load()};B.querySelector('#acq').oninput=function(){S.q=this.value.trim();draw()};load()}
-document.addEventListener('click',function(ev){var b=ev.target.closest&&ev.target.closest('[data-open]');if(!b)return;ev.preventDefault();var dlgEl=b.closest('dialog');if(dlgEl)dlgEl.close();A.openStudent(b.dataset.open)});
+docOn('p5','click',function(ev){var b=ev.target.closest&&ev.target.closest('[data-open]');if(!b)return;ev.preventDefault();var dlgEl=b.closest('dialog');if(dlgEl)dlgEl.close();A.openStudent(b.dataset.open)});
 
 /* ---------- WhatsApp fee reminder (button only; the number is never shown) ---------- */
 function waReminder(name,bal,due){var first=(String(name||'').trim().split(/\s+/)[0])||'Student';return 'Dear '+first+',\n\nThis is a friendly reminder from Deutsch Für Alle that your course fee of '+pk(bal)+(due?' was due on '+d(due):' is now due')+'.\n\nIf you have already paid, please send us the payment slip so we can update your record. If you need a few more days, just let us know.\n\nThank you,\nDeutsch Für Alle'}

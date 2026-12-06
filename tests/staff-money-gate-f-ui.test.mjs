@@ -18,5 +18,5 @@ assert.match(ADM, /var L=\[\];if\(hasDocs\(x\)&&!pend\)\{/); assert.match(ADM, /
 assert.match(ADM, /if\(!MONEY\)\{feeBody='';feeBtns=''\}\}/, 'no Invoice No. row without money');
 assert.match(ADM, /\(MONEY\?'<label class="adm-ck" title="Attach every fee receipt this student has\.">/, 'resend: Fee receipt(s) only with money');
 assert.match(ADM, /\(MONEY\?'<label class="adm-ck'\+\(bal\?'':' adm-dis'\)\+'" title="Add a fee reminder/, 'resend: Payment reminder only with money');
-assert.ok(HTML.includes('dfa-admin-pro.js?v=14') && HTML.includes('dfa-admin.js?v=60'), 'cache-bust bumped');
+assert.ok(HTML.includes('dfa-admin-pro.js?v=15') && HTML.includes('dfa-admin.js?v=61'), 'cache-bust bumped');
 console.log('staff-money-gate-f-ui.test.mjs: OK');
