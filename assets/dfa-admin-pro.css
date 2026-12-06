@@ -110,7 +110,7 @@ tr.is-hidden td{opacity:.65}
 .adm-dlg .adm-bar label.adm-stk input,.adm-dlg .adm-bar label.adm-stk select{min-width:150px;max-width:100%}
 @media (max-width:480px){.adm-dlg .adm-bar label.adm-stk{flex:1 1 100%}.adm-dlg .adm-bar label.adm-stk input,.adm-dlg .adm-bar label.adm-stk select{width:100%}}
 .adm-fresh{margin:-4px 0 10px;font-size:.8rem}.adm-fresh .adm-lnk{min-height:24px}
-.adm-dmsg.adm-err{color:#a32020;font-weight:600}
+.adm-dmsg.adm-err,.adm-mut.adm-err,[data-rmsg].adm-err{color:#a32020;font-weight:600} /* R7: row status lines (e.g. refused resend) use the error colour too */
 .adm-card.adm-busy1{opacity:.6;pointer-events:none}
 /* dialogs */
 .adm-dlg.adm-wide{width:min(760px,96vw)}

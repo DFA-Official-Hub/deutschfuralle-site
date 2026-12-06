@@ -555,7 +555,9 @@ async function dataCheckTab(){var B=body();B.innerHTML='<h3>Data check</h3>'+ske
  wireAcct(B,ACC,dataCheckTab)}
 function wireAcct(B,ACC,again){
  B.querySelectorAll('[data-ac=test]').forEach(function(b){b.onclick=async function(){var u=b.closest('[data-u]').dataset.u,on=b.dataset.on==='1';if(!confirm(on?'Mark this login as TEST?':'Remove the TEST mark from this login?'))return;b.disabled=true;var r=await inv('pro_account_test',{user_id:u,on:on});if(!(r.data&&r.data.ok)){b.disabled=false;return alert(err(r,'Could not save.'))}toast(on?'Login marked TEST':'TEST mark removed');again()}});
- B.querySelectorAll('[data-ac=del]').forEach(function(b){b.onclick=async function(){var u=b.closest('[data-u]').dataset.u,a=ACC.find(function(y){return y.id===u});var c=await confirmDlg({title:'Delete TEST login',html:'<p>The website login <b>'+E(a.username||'')+'</b> will be deleted for good. Its registrations are not deleted here.</p>',word:'DELETE',reason:true,ok:'Delete login'});if(!c)return;if(await runIn(c,function(){return inv('pro_account_delete',{user_id:u,confirm:c.word,reason:c.reason})})){toast('Login deleted');again()}}})}
+ B.querySelectorAll('[data-ac=del]').forEach(function(b){b.onclick=async function(){var u=b.closest('[data-u]').dataset.u,a=ACC.find(function(y){return y.id===u});if(!a)return;var who='<b>'+E(a.full_name||'(no name)')+'</b> <span class="adm-mut">('+E([a.username,a.email].filter(Boolean).join(' · ')||'no username')+')</span>';
+  /* R7: show the display name as well as the username / email, so the right TEST login is deleted */
+  var c=await confirmDlg({title:'Delete TEST login',html:'<p>The website login '+who+' will be deleted for good. Its registrations are not deleted here.</p>',word:'DELETE',reason:true,ok:'Delete login'});if(!c)return;if(await runIn(c,function(){return inv('pro_account_delete',{user_id:u,confirm:c.word,reason:c.reason})})){toast('Login deleted');again()}}})}
 
 /* =================================================================================================
    Accounts (admin): roles, TEST logins, device reset, masked contacts
@@ -624,14 +626,32 @@ function staffPermsDlg(a,again){
   var g=dlg('<h3>Staff permissions</h3>'+body);g.classList.add('adm-wide');
   var f=g.querySelector('form'),m=g.querySelector('.adm-dmsg'),ok=f.querySelector('[value=ok]');ok.textContent='Save';
   function apply(set){PERM_UI.forEach(function(x){var i=f.elements[x[0]];if(i)i.checked=!!set[x[0]]})}
-  f.querySelectorAll('[data-pre]').forEach(function(b){b.onclick=async function(ev){ev.preventDefault();var n=b.dataset.pre;if(n==='clear'){apply({});return}
-    var P=await getPresets();if(!P||!P[n]){m.textContent='The preset could not be loaded. Switch the permissions on by hand.';m.classList.add('adm-err');return}m.classList.remove('adm-err');m.textContent='';apply(P[n])}});
-  f.onsubmit=async function(ev){if(ev.submitter&&ev.submitter.value==='cancel')return;ev.preventDefault();ok.disabled=true;m.textContent='Saving…';
-    var perms={};PERM_UI.forEach(function(x){perms[x[0]]=!!(f.elements[x[0]]&&f.elements[x[0]].checked)});
-    var r=await inv('pro_staff_perms',{user_id:a.id,perms:perms,disabled:!!(f.elements.disabled&&f.elements.disabled.checked)});ok.disabled=false;
-    if(!(r.data&&r.data.ok)){m.textContent=err(r,'Could not save the permissions.');return}
-    g.close();toast('Permissions saved');if(again)again()}
+  /* R7 (QA): the first Teacher preset + Save saved "no change". The preset click waited for pro_staff_presets (~1 s, not cached yet)
+     before ticking the boxes, so a quick Save read the old, all-off boxes, and the late preset then landed on a closed dialog.
+     Now: presets are fetched when the dialog opens, preset buttons wait for them, Save is blocked while a preset is still being
+     applied or a save is running (no double submit), and the result is checked against what the server stored. */
+  var NAME=a.full_name||a.username||'this staff member',busy=0,pend=0,PL={teacher:'Teacher',front_desk:'Front desk'};
+  var pres=[].slice.call(f.querySelectorAll('[data-pre]')).filter(function(b){return b.dataset.pre!=='clear'});
+  function sync(){ok.disabled=!!(busy||pend);ok.setAttribute('aria-busy',busy||pend?'true':'false')}
+  function note(t,bad){m.textContent=t;m.classList.toggle('adm-err',!!bad)}
+  pres.forEach(function(b){b.disabled=true;b.setAttribute('aria-busy','true')});pend++;sync(); /* Save waits for the presets too (about a second) */
+  var PP=getPresets();PP.then(function(P){pend--;sync();pres.forEach(function(b){b.disabled=false;b.removeAttribute('aria-busy')});if(!P)note('The presets could not be loaded. Switch the permissions on by hand.',true)});
+  f.addEventListener('change',function(ev){if(ev.target&&ev.target.type==='checkbox')note('Changes are not saved yet. Press Save.')});
+  f.querySelectorAll('[data-pre]').forEach(function(b){b.onclick=async function(ev){ev.preventDefault();var n=b.dataset.pre;if(n==='clear'){apply({});note('Everything switched off. Press Save to keep it.');return}
+    pend++;sync();note('Applying the '+PL[n]+' preset…');var P=await PP;if(!P){PP=getPresets();P=await PP}pend--;sync();
+    if(!g.open)return;if(!P||!P[n]){note('The preset could not be loaded. Switch the permissions on by hand.',true);return}
+    apply(P[n]);note(PL[n]+' preset applied. Press Save to keep it.')}});
+  f.onsubmit=async function(ev){if(ev.submitter&&ev.submitter.value==='cancel')return;ev.preventDefault();if(busy||pend)return;busy=1;sync();note('Saving…');
+    var perms={};PERM_UI.forEach(function(x){perms[x[0]]=!!(f.elements[x[0]]&&f.elements[x[0]].checked)});var dis=!!(f.elements.disabled&&f.elements.disabled.checked);
+    var r=await inv('pro_staff_perms',{user_id:a.id,perms:perms,disabled:dis});busy=0;sync();
+    if(!(r.data&&r.data.ok)){note(err(r,'Could not save the permissions.')+' Nothing was changed.',true);return}
+    if(!permsMatch(perms,dis,r.data)){note('The saved permissions do not match what you picked. Close this, reload the list and check again.',true);return}
+    var on=PERM_UI.filter(function(x){return perms[x[0]]}).map(function(x){return x[1]});
+    var same=!!a.disabled===dis&&PERM_UI.every(function(x){return !!p[x[0]]===perms[x[0]]});
+    g.close();toast((same?'Saved, nothing changed for ':'Saved for ')+NAME+': '+(dis?'staff access switched off.':on.length?on.join(', ')+'.':'everything off.'));if(again)again()}
 }
+/* R7: Save only reports success when the server's stored row equals what was sent */
+function permsMatch(sent,dis,res){var p=res&&res.perms;if(!p)return false;if(!!res.disabled!==!!dis)return false;return PERM_UI.every(function(x){return !!p[x[0]]===!!sent[x[0]]})}
 
 /* =================================================================================================
    Reviews
