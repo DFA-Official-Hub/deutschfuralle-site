@@ -387,7 +387,9 @@ async function openWaReminder(id){var w=window.open('','_blank');var x;
  var dig=x&&A.waDigits(x.phone);
  if(!dig){if(w)w.close();try{await navigator.clipboard.writeText(waReminder(x&&x.full_name,x&&x.balance_due,x&&x.due_date));toast('No usable mobile number. Message copied instead.')}catch(e){alert('No usable mobile number saved for this student.')}return}
  var u='https://wa.me/'+dig+'?text='+encodeURIComponent(waReminder(x.full_name,x.balance_due,x.due_date));if(w){w.opener=null;w.location=u}else window.open(u,'_blank','noopener')}
-async function mailReminder(id,btn){if(!confirm('Email the fee reminder to this student now?'))return;btn.disabled=true;var r,tries=0;do{r=await inv('resend',{id:id,items:['reminder']})}while(r.data&&r.data.retry&&++tries<5);btn.disabled=false;
+/* "Name · Student ID" of the student in the table row a button sits in */
+function rowWho(b){var tr=b&&b.closest&&b.closest('tr'),l=tr&&tr.querySelector('.adm-lnk'),sm=tr&&tr.querySelector('td small'),n=l?l.textContent.trim():'',i=sm?sm.textContent.split(' · ')[0].trim():'';return (n&&n!=='–'?n:'this student')+' · '+(i||'no ID yet')}
+async function mailReminder(id,btn){if(!confirm('Email the fee reminder to '+rowWho(btn)+' now?'))return;btn.disabled=true;var r,tries=0;do{r=await inv('resend',{id:id,items:['reminder']})}while(r.data&&r.data.retry&&++tries<5);btn.disabled=false;
  if(r.data&&r.data.ok&&r.data.email==='sent')toast('Reminder emailed');else alert(err(r,r.data&&r.data.email==='off'?'Student emails are switched off in Settings.':'Could not send.'))}
 
 /* =================================================================================================

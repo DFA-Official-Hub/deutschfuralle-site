@@ -10,7 +10,7 @@ create or replace function pg_temp.check(ok boolean, msg text) returns void lang
 insert into auth.users (id, email) values ('00000000-0000-0000-0000-0000000000a1', 'inv-admin@test.local'), ('00000000-0000-0000-0000-0000000000c1', 'inv-user@test.local');
 insert into public.profiles (id, username, full_name, role) values ('00000000-0000-0000-0000-0000000000a1', 'invadmin', 'Inv Admin', 'admin'), ('00000000-0000-0000-0000-0000000000c1', 'invuser', 'Inv User', 'user');
 
-select pg_temp.check(not has_schema_privilege('service_role', 'private', 'USAGE') and not has_schema_privilege('anon', 'private', 'USAGE'), 'R3: schema private is not granted to service_role or anon');
+select pg_temp.check(not has_schema_privilege('service_role', 'private', 'USAGE'), 'R3: schema private is not granted to service_role');  -- (live grants anon USAGE on purpose: the reviews_select anon policy calls private.is_admin())
 -- what the invite does: create the login (+ profile), then promote to staff, all as service_role
 insert into auth.users (id, email) values ('00000000-0000-0000-0000-0000000000f1', 'invitee@test.local');
 insert into public.profiles (id, username, full_name) values ('00000000-0000-0000-0000-0000000000f1', 'invitee1', 'Invitee One');

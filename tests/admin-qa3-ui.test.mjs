@@ -16,6 +16,8 @@ assert.ok(/Email to <b>'\+E\(who\)\+'<\/b> from admission@/.test(adm), 'Resend d
 assert.ok(/confirm\('Email '\+it\.join\(', '\)\+' to '\+who\+' now\?'\)/.test(adm) && !/to this student now\?'\)\)return;var sb2/.test(adm), 'Email … now? confirm shows Name · ID');
 assert.ok(/resendDlg\(id,b\.dataset\.cert==='1',b\.dataset\.bal==='1',rows\.find/.test(adm), 'caller passes the student row');
 
+assert.ok(/confirm\('Email the fee reminder to '\+rowWho\(btn\)\+' now\?'\)/.test(pro) && !/fee reminder to this student now\?'\)\)return;btn/.test(pro), 'mailReminder confirm shows Name · Student ID');
+
 // 2. search: same element across a re-render, one timer per box, no draw if text unchanged
 assert.ok(/replaceChild\(oq,nq\)/.test(adm) && /setSelectionRange\(oqs,oqe\)/.test(adm), 'old search input is put back (value, focus, caret)');
 assert.ok(/var oq=PRO&&keepFocus&&B\.querySelector\('#enq'\)/.test(adm), 'only search-driven draws reuse the input');
