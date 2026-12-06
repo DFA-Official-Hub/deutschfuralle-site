@@ -42,9 +42,9 @@ assert.ok(/g\.close\(\);toast\('Attendance saved for '\+b\.code\+' on '\+d\(date
 { const dlg = seg(pro, 'function staffInviteDlg', 'function staffPermsDlg');
   assert.ok(/<select name="preset"/.test(dlg) && /value="none" selected/.test(dlg) && /value="teacher"/.test(dlg) && /value="front_desk"/.test(dlg), 'None/custom (default), Teacher, Front desk');
   assert.ok(/confirm\('Send this staff invite\?\\n\\nName: '\+nm\+'\\nEmail: '\+em\+'\\nStarts with: '\+PRESET_LAB\[k\]/.test(dlg), 'confirm shows name, email and preset');
-  assert.ok(/inv\('pro_staff_invite',\{full_name:nm,email:em,preset:k\}\)/.test(dlg), 'sends the preset key only');
+  assert.ok(/inv\('pro_staff_invite',\{full_name:nm,email:em,preset:k(,branch_id:ADMIN&&f\.team&&\+f\.team\.value\|\|undefined)?\}\)/.test(dlg), 'sends the preset key only');
   assert.ok(/inv\('pro_staff_presets'\)/.test(pro) && !/'see_contacts','edit_student_info','add_students','record_payments'/.test(pro), 'preset values come from the server'); }
 
 // cache versions
-assert.ok(html.includes('dfa-admin-pro.css?v=9') && html.includes('dfa-admin-pro.js?v=19') && html.includes('dfa-admin.js?v=62') && html.includes('dfa-auth.js?v=47'));
+assert.ok(html.includes('dfa-admin-pro.css?v=10') && html.includes('dfa-admin-pro.js?v=20') && html.includes('dfa-admin.js?v=63') && html.includes('dfa-auth.js?v=47'));
 console.log('admin-qa3-ui: all checks passed');

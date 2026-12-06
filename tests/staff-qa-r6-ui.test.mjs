@@ -54,5 +54,5 @@ assert.notEqual(permSig('staff', T), permSig('admin', null));
 assert.match(PRO, /placeholder="Search name, email, phone, ID, batch'\+\(money\(\)\?', invoice':''\)\+'"/);
 assert.match(ADM, /placeholder="Search name, email, ID, batch'\+\(MONEY\?', invoice':''\)\+'"/);
 
-assert.ok(HTML.includes('dfa-admin-pro.js?v=19') && HTML.includes('dfa-admin.js?v=62'), 'cache-bust bumped');
+assert.ok(HTML.includes('dfa-admin-pro.js?v=20') && HTML.includes('dfa-admin.js?v=63'), 'cache-bust bumped');
 console.log('staff-qa-r6-ui.test.mjs: OK');

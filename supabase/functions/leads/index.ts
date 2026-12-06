@@ -3,6 +3,8 @@
 // Private: GET ?csv=1&key=<site_settings.leads_csv_key> returns all mock exam rows as CSV for the Google Sheet (IMPORTDATA); add &table=registration for registration_leads.
 import { createClient } from "npm:@supabase/supabase-js@2";
 import { isTestName, mockExamLead, normPhone, queueSync, registrationLead } from "./sheets.ts";
+/** An admin link code (?a=...) as sent by registration.html: 10-24 lowercase letters/digits, else null. */
+export function branchCode(v: unknown): string | null { const x = String(v ?? "").trim().toLowerCase(); return /^[a-z0-9]{10,24}$/.test(x) ? x : null; }
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type", "Access-Control-Allow-Methods": "GET, POST, OPTIONS" };
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s, headers: { ...cors, "Content-Type": "application/json" } });
 const env = (k: string) => Deno.env.get(k) || "";
@@ -96,6 +98,8 @@ Deno.serve(async (req) => {
         form_type: "Registration", name, phone, course, timing, message: t(b.message, 500) || null,
         consent: b.consent === true, consent_text: t(b.consent_text, 300) || null, send_via: b.via === "mail" ? "mail" : "wa",
         ...a, page: t(b.page, 200), user_agent: t(req.headers.get("user-agent"), 200), is_test: isTest,
+        // owner -> admins: the admin link code from registration.html?a=... (format only; resolved in the portal, never shown here)
+        branch_code: branchCode(b.branch_code),
       }).select("id,created_at").single();
       if (error) return json({ error: "save failed" }, 500);
       await queueSync(saved?.id, "registration_leads", () => registrationLead(saved.id, saved.created_at || new Date().toISOString(), { name, phone, raw_phone: t(b.phone, 30), course, timing, ...a }), isTest, { env });
