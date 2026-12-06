@@ -25,13 +25,13 @@ assert.ok(/data-pre="teacher"/.test(pro) && /data-pre="front_desk"/.test(pro) &&
 assert.ok(/name="disabled"/.test(pro) && /Disable this staff member/.test(pro));
 assert.ok(/data-ac="perms"/.test(pro) && /Permissions/.test(pro));
 
-// 2. invite uses the existing auth invite, never shows or logs a password or a magic link
-assert.ok(/inviteUserByEmail/.test(fn));
+// 2. invite creates the login with generateLink (R4: our own branded email), never shows or logs a password or a magic link
+assert.ok(/generateLink\(\{ type: "invite"/.test(fn));
 assert.ok(/action === "pro_staff_invite"/.test(fn) || /a === "pro_staff_invite"/.test(fn));
 assert.ok(/a === "pro_staff_perms"/.test(fn) && /a === "pro_staff_disable"/.test(fn));
 assert.equal(/password/i.test(fn.slice(fn.indexOf('pro_staff_invite'), fn.indexOf('pro_staff_perms'))), false, 'invite path must not mention a password');
 assert.ok(/Invited \$\{name\} as staff \(preset: \$\{label\}/.test(fn));
-{ const inv = fn.slice(fn.indexOf('a === "pro_staff_invite"'), fn.indexOf('a === "pro_staff_perms"')); assert.ok(/invited: true, preset:/.test(inv) && !/action_link|hashed_token|email_otp|properties/.test(inv), 'invite response has no link or secret'); }
+{ const inv = fn.slice(fn.indexOf('a === "pro_staff_invite"'), fn.indexOf('a === "pro_staff_perms"')); const out = inv.split('\n').filter((l) => /return json\(\{ ok: true/.test(l)).join('\n'); assert.ok(/invited: true, emailed: true, preset:/.test(out) && !/action_link|hashed_token|tokenHash|email_otp|properties|link/i.test(out), 'invite responses carry no link or secret'); }
 assert.ok(/They will get an email to set their own password\. No password is shown here/.test(pro));
 
 // 3. presets match the server
@@ -77,7 +77,7 @@ assert.equal(save.includes('.eq("student_info"') || save.includes('.is("student_
 // 10. B20-4: a 409 conflict shows the message and a Reload button that reopens the details
 assert.ok(/s\.data\.code==='conflict'\|\|err==='Record changed, reload'/.test(adm) && adm.includes("rb.textContent='Reload'") && /g\.close\(\);infoDlg\(id\)/.test(adm),
   '409 Record changed, reload is shown in the dialog with a Reload button that reopens the details');
-assert.ok(read('admin.html').includes('dfa-admin.js?v=56'), 'admin.js cache-bust bumped after the 409 UI');
+assert.ok(read('admin.html').includes('dfa-admin.js?v=57'), 'admin.js cache-bust bumped after the 409 UI');
 
 
 // Edge functions pin supabase-js to the npm specifier (jsonb values must not go through an unpinned client).

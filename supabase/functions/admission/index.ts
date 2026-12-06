@@ -7,12 +7,12 @@ import { certificateUrls, certificatePdfUrls } from "./render.ts";
 import { buildOne, signed, buildPaymentReceipt, fileBytes, docData, warmDocAssets, loadDetails } from "./docs.ts";
 import { fromRegistration, effective, cleanOverrides, diff as infoDiff, FIELDS as INFO_FIELDS, label as infoLabel } from "./student.ts";
 import { recompute, checkCorrection, live as livePays, feeRow, payStatus, type Pay } from "./payfix.ts";
-import { handlePro, logActivity, setMailer } from "./pro.ts";
+import { handlePro, logActivity, setMailer, setInviteMailer } from "./pro.ts";
 import { withAudit } from "./audit.ts";
 import { allowed, denyMessage, parsePerms, parseOffsets, stageFor, isPaused, cleanRef, verifySvix, deliveryFrom, confirmOk, CONFIRM_WORDS, redactDocs, redactMailRows, isRefundGuard, shapeStudentInfoGet, shapeStudentInfoSave, staffInfoSaveError, mergeStaffStudentInfo, studentInfoLockUpdate, studentInfoWriteConflict, STUDENT_INFO_CONFLICT, type StaffPerms } from "./prologic.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { normalize as normPlan, next as nextInst, planCount, lockedRows, checkLocked, payLabel, settle, method as payMethod, type Inst } from "./plan.ts";
-import { resendPlan } from "./prologic.ts";
+import { resendPlan, INVITE_REPLY_TO } from "./prologic.ts";
 const CERT_SEL = "id,full_name,course_label,start_date,end_date,status,student_id,batch_code,certificate_no,certificate_code,certificate_issued_at,certificate_revoked_at,certificate_file,courses(name,level,duration_days)";
 async function imagesOn(db: any) { const { data } = await db.from("site_settings").select("value").eq("key", "certificate_images_public").maybeSingle(); return data?.value === "on"; }
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-intake-token, x-region", "Access-Control-Allow-Methods": "POST, OPTIONS" };
@@ -145,7 +145,8 @@ function textToHtml(text: string) {
   return `<!DOCTYPE html><html><body style="font-family:system-ui,-apple-system,Segoe UI,sans-serif;line-height:1.55;color:#0d1712;max-width:640px;margin:0 auto;padding:16px"><div style="white-space:pre-wrap">${linked}</div><p style="margin-top:24px;font-size:13px;color:#5d6b63">Deutsch Für Alle · <a href="https://www.deutschfuralle.com">deutschfuralle.com</a></p></body></html>`;
 }
 type MailAtt = { filename: string; content: Uint8Array; contentType?: string };
-type SendOpts = { idempotencyKey?: string; listUnsubscribe?: boolean };
+/** replyTo: a different Reply-To for this one message. always: a one-off account email (staff invite) that must go out even when the student-email switch is off. */
+type SendOpts = { idempotencyKey?: string; listUnsubscribe?: boolean; replyTo?: string; always?: boolean };
 const RESEND_FROM = () => env("RESEND_FROM") || "Deutsch Für Alle <admission@mail.deutschfuralle.com>";
 /** Reply-To on the Resend path stays on the From domain (Cloudflare Email Routing forwards it to the Gmail inbox); avoids FREEMAIL_FORGED_REPLYTO. */
 const RESEND_REPLY = () => { const r = env("RESEND_REPLY_TO"); return r && /@mail\.deutschfuralle\.com>?$/i.test(r.trim()) ? r.trim() : "admission@mail.deutschfuralle.com"; };
@@ -158,7 +159,7 @@ async function sendViaSmtp(to: string, subject: string, text: string, attachment
   if (opts.listUnsubscribe) headers["List-Unsubscribe"] = "<mailto:admission.deutschfuralle@gmail.com?subject=unsubscribe>";
   await transport.sendMail({
     from: `"Deutsch Für Alle" <${user}>`,
-    replyTo: user,
+    replyTo: opts.replyTo || user,
     to,
     subject,
     text,
@@ -177,7 +178,7 @@ async function sendViaResend(to: string, subject: string, text: string, attachme
     subject,
     text,
     html: textToHtml(text),
-    reply_to: RESEND_REPLY(),
+    reply_to: opts.replyTo || RESEND_REPLY(),
   };
   if (attachments.length) {
     body.attachments = attachments.map((a) => ({
@@ -204,7 +205,7 @@ async function sendViaResend(to: string, subject: string, text: string, attachme
   return "sent" as const;
 }
 async function send(to: string, subject: string, text: string, attachments: MailAtt[] = [], opts: SendOpts = {}) {
-  if (!(await sendingOn())) return "off";
+  if (!opts.always && !(await sendingOn())) return "off";
   if (env("RESEND_API_KEY")) {
     try { return await sendViaResend(to, subject, text, attachments, opts); }
     catch (x) {
@@ -215,6 +216,11 @@ async function send(to: string, subject: string, text: string, attachments: Mail
   if (env("ADMISSION_SMTP_PASS")) return await sendViaSmtp(to, subject, text, attachments, opts);
   return "off";
 }
+/** Staff invite: same sender as every other DFA email (admission@mail.deutschfuralle.com), Reply-To the admission inbox, sent even if the student-email switch is off. */
+setInviteMailer(async (to, subject, text) => {
+  try { return await send(to, subject, text, [], { replyTo: INVITE_REPLY_TO, always: true }); }
+  catch (x) { console.error(JSON.stringify({ ev: "invite_mail_error", message: String((x as Error)?.message || x).slice(0, 300) })); return "error"; }
+});
 /** Resolve student phone from registration_details / profiles and persist on enrollments.phone. */
 async function fillEnrollmentPhone(db: any, id: number) {
   const e = (await db.from("enrollments").select("id,email,sheet_row,phone").eq("id", id).maybeSingle()).data;

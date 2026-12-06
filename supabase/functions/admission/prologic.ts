@@ -521,3 +521,29 @@ export function batchLabel(row: { summary?: string; details?: any }, codes: Map<
   const n = ["present", "late", "absent", "excused"].reduce((t, k) => t + (Number(d[k]) || 0), 0);
   return { code, n, text: `Batch: ${code || "(deleted)"} (${n} ${n === 1 ? "student" : "students"})` };
 }
+
+/* ---- R4: staff invite email (our own mailer, our own link) and fixed user-facing errors ---- */
+/** Replies to the invite go to the admission inbox. The public contact address is the only address written in the body. */
+export const INVITE_REPLY_TO = "admission.deutschfuralle@gmail.com";
+export const INVITE_CONTACT = "contact.deutschfuralle@gmail.com";
+/** The link opens our own account page. The page exchanges the token (verifyOtp), so it works in any browser (no PKCE verifier) and a mail scanner that only fetches the page cannot use the token up. */
+export function inviteLink(site: string, tokenHash: string): string {
+  return `${site}/account.html?mode=invite&token_hash=${encodeURIComponent(tokenHash)}&type=invite`;
+}
+export function staffInviteMail(name: string, link: string, site = "https://www.deutschfuralle.com"): { subject: string; text: string } {
+  const first = String(name || "").replace(/[\r\n<>]/g, " ").trim().split(/\s+/)[0] || "there";
+  return {
+    subject: "Your Deutsch Für Alle staff login is ready",
+    text: `Hi ${first},\n\nWe've set you up with a staff login for the Deutsch Für Alle admin portal. To start, choose your own password here:\n\n${link}\n\nThe link is just for you, so please don't forward it. Once your password is saved you'll go straight to the portal. The first time you sign in on a new device, we email you a short code to check it's really you.\n\nWhat you can see and do in the portal is set by our team and can be changed at any time, so just ask if something looks missing.\n\nIf you weren't expecting this email, you can ignore it. Nothing happens unless the link is opened.\n\nQuestions? Write to ${INVITE_CONTACT}.\n\nKind regards,\nDeutsch Für Alle\n${site}`,
+  };
+}
+/** One plain message per failure (the raw database text is logged on the server only). */
+export const FIXED_ERR = {
+  role: "Could not change the role. Try again.",
+  del: "Could not delete the login. Try again.",
+  perms: "Could not save the permissions. Try again.",
+  disable: "Could not save. Try again.",
+  mark: "Could not save. Try again.",
+  invite: "Could not create the invite. Try again.",
+  inviteMail: "The invite email could not be sent, so nothing was created. Try again in a minute.",
+} as const;

@@ -1,7 +1,7 @@
 // deno test tests/staff-invite-r3.test.ts — QA round 3: the staff invite path (P0 "permission denied for schema private"), presets, batch attendance rows.
 import { assert, assertEquals, assertFalse, assertMatch } from "jsr:@std/assert@1";
 import { allowed, applyPreset, emptyPerms, PERM_KEYS, STAFF_PRESETS, batchLabel } from "../supabase/functions/admission/prologic.ts";
-import { handlePro } from "../supabase/functions/admission/pro.ts";
+import { handlePro, setInviteMailer } from "../supabase/functions/admission/pro.ts";
 
 const src = (p: string) => Deno.readTextFileSync(new URL("../" + p, import.meta.url));
 type Call = { table: string; op: string; args: unknown[]; chain: [string, unknown[]][] };
@@ -27,8 +27,9 @@ function fakeDb(answer: (c: Call) => any, auth: Record<string, any> = {}) {
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s });
 const ctx = { json, today: () => "2026-12-06" };
 const admin = { id: "admin-1" };
+setInviteMailer(async () => "sent");   // R4: invites go out through our own mailer; the R4 file tests what is sent
 const NEWID = "00000000-0000-0000-0000-0000000000aa";
-const okAuth = { listUsers: () => ({ data: { users: [] } }), inviteUserByEmail: () => ({ data: { user: { id: NEWID } }, error: null }), deleteUser: () => ({ error: null }) };
+const okAuth = { listUsers: () => ({ data: { users: [] } }), generateLink: () => ({ data: { user: { id: NEWID }, properties: { hashed_token: "HASHEDTOKEN" } }, error: null }), deleteUser: () => ({ error: null }) };
 const answerOk = (c: Call) => c.table === "profiles" && c.op === "select" ? { data: { full_name: "Admin" } } : { data: null, error: null };
 const upserts = (db: ReturnType<typeof fakeDb>) => db.calls.filter((c) => c.table === "staff_permissions" && c.op === "upsert");
 const acts = (db: ReturnType<typeof fakeDb>) => db.calls.filter((c) => c.table === "admin_activity" && c.op === "insert").map((c) => c.args[0] as any);
@@ -38,8 +39,8 @@ Deno.test("R3 invite: auth user is created, profile promoted to staff as service
   const r = await handlePro(db, { action: "pro_staff_invite", full_name: "TEST QA Staff", email: "Contact.DeutschFuralle+qastaff@gmail.com" }, admin, "admin", ctx);
   assertEquals(r!.status, 200); const b = await r!.json();
   assertEquals([b.ok, b.invited, b.id, b.preset], [true, true, NEWID, "none"]);
-  assertEquals(db.authCalls.map((c) => c.fn), ["listUsers", "inviteUserByEmail"]);
-  assertEquals((db.authCalls[1].args[0] as string), "contact.deutschfuralle+qastaff@gmail.com", "email is lower-cased");
+  assertEquals(db.authCalls.map((c) => c.fn), ["listUsers", "generateLink"]);
+  assertEquals((db.authCalls[1].args[0] as any).email, "contact.deutschfuralle+qastaff@gmail.com", "email is lower-cased");
   const upd = db.calls.find((c) => c.table === "profiles" && c.op === "update")!;
   assertEquals(upd.args[0], { role: "staff", full_name: "TEST QA Staff" });
   assertEquals(upserts(db).length, 0, "no preset: the DB trigger already gave an all-off row");
@@ -71,7 +72,7 @@ Deno.test("R3 invite: unknown preset, bad name or bad email are refused before a
 Deno.test("R3 invite: an email that already has a login is refused (409) and never invited twice", async () => {
   const db = fakeDb(answerOk, { ...okAuth, listUsers: () => ({ data: { users: [{ id: "u9", email: "Dup@Example.com" }] } }) });
   const r = await handlePro(db, { action: "pro_staff_invite", full_name: "Dup Person", email: "dup@example.com" }, admin, "admin", ctx);
-  assertEquals(r!.status, 409); assertFalse(db.authCalls.some((c) => c.fn === "inviteUserByEmail"));
+  assertEquals(r!.status, 409); assertFalse(db.authCalls.some((c) => c.fn === "generateLink"));
 });
 Deno.test("R3 invite: if promoting fails, the login this call created is removed, the error is plain, and the failure is logged", async () => {
   const db = fakeDb((c) => c.table === "profiles" && c.op === "update" ? { error: { code: "42501", message: "permission denied for schema private" } } : answerOk(c), okAuth);
