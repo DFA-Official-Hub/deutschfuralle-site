@@ -54,7 +54,24 @@ select pg_temp.check((select count(*) from public.admin_activity where enrollmen
 update public.staff_permissions set reminders = false, discounts_refunds = false, record_payments = true where user_id = '00000000-0000-0000-0000-00000000000b';
 select pg_temp.as_user('00000000-0000-0000-0000-00000000000b'); set role authenticated;
 select pg_temp.check((select count(*) from public.student_fee_pause) = 2, 'F1: record_payments staff read pause rows');
+-- F6: record_payments alone reads but cannot write a pause through REST
+reset role; select set_config('dfa.e1', '1', false);
+select pg_temp.as_user('00000000-0000-0000-0000-00000000000b'); set role authenticated;
+update public.student_fee_pause set reminders_paused = true, pause_reason = 'rp-only' where enrollment_id = 2;
+do $$ begin insert into public.student_fee_pause (enrollment_id, reminders_paused) values (current_setting('dfa.e1')::bigint, true) on conflict (enrollment_id) do nothing; raise exception 'record_payments-only staff wrote a pause'; exception when insufficient_privilege then null; end $$;
 reset role;
+select pg_temp.check((select not reminders_paused and pause_reason is null from public.student_fee_pause where enrollment_id = 2), 'F6: record_payments alone cannot pause or resume (update touches nothing)');
+select pg_temp.check((select count(*) from public.student_fee_pause) = 2, 'F6: record_payments alone cannot insert a pause');
+-- F6: reminders + record_payments (Front desk) can write
+update public.staff_permissions set reminders = true where user_id = '00000000-0000-0000-0000-00000000000b';
+select pg_temp.as_user('00000000-0000-0000-0000-00000000000b'); set role authenticated;
+update public.student_fee_pause set reminders_paused = true, pause_reason = 'desk' where enrollment_id = 2;
+reset role;
+select pg_temp.check((select reminders_paused and pause_reason = 'desk' from public.student_fee_pause where enrollment_id = 2), 'F6: reminders + money staff (Front desk) can pause');
+update public.staff_permissions set reminders = false where user_id = '00000000-0000-0000-0000-00000000000b';
+select pg_temp.check((select pg_get_expr(polwithcheck, polrelid) from pg_policy where polname = 'fee_pause_ins') like '%can_fee_pause_write%'
+  and (select pg_get_expr(polqual, polrelid) || pg_get_expr(polwithcheck, polrelid) from pg_policy where polname = 'fee_pause_upd') not like '%can_fee_pause()%'
+  and (select pg_get_expr(polqual, polrelid) from pg_policy where polname = 'fee_pause_select') like '%can_fee_pause()%', 'F6: insert/update use can_fee_pause_write, select keeps can_fee_pause');
 update public.staff_permissions set disabled = true where user_id = '00000000-0000-0000-0000-00000000000b';
 select pg_temp.as_user('00000000-0000-0000-0000-00000000000b'); set role authenticated;
 select pg_temp.check((select count(*) from public.student_fee_pause) = 0, 'F1: disabled staff read no pause rows');
@@ -63,3 +80,22 @@ select pg_temp.as_user('00000000-0000-0000-0000-00000000000a'); set role authent
 select pg_temp.check((select count(*) from public.student_fee_pause) = 2, 'F1: admin reads pause rows');
 reset role;
 update public.staff_permissions set disabled = false, record_payments = false where user_id = '00000000-0000-0000-0000-00000000000b';
+
+-- 5) F7: student_meta writes need notes_tags (reminders alone no longer counts)
+insert into public.enrollments (email, full_name, course_code) values ('f7@test.local', 'TEST F7', 'b1');
+select set_config('dfa.f7', (select id::text from public.enrollments where full_name = 'TEST F7'), false);
+update public.staff_permissions set view_students = false, batches = false, attendance = false, notes_tags = false, reminders = true, record_payments = true, discounts_refunds = false, disabled = false
+  where user_id = '00000000-0000-0000-0000-00000000000b';
+select pg_temp.as_user('00000000-0000-0000-0000-00000000000b'); set role authenticated;
+do $$ begin insert into public.student_meta (enrollment_id, tags) values (current_setting('dfa.f7')::bigint, array['x']); raise exception 'reminders-only staff inserted tags'; exception when insufficient_privilege then null; end $$;
+update public.student_meta set tags = array['f7'] where enrollment_id = 1;
+reset role;
+select pg_temp.check(not exists (select 1 from public.student_meta m join public.enrollments e on e.id = m.enrollment_id where e.full_name = 'TEST F7'), 'F7: reminders staff (with money) cannot insert student_meta tags');
+select pg_temp.check(not (select tags @> array['f7'] from public.student_meta where enrollment_id = 1), 'F7: reminders staff cannot update student_meta tags');
+select pg_temp.check((select string_agg(coalesce(pg_get_expr(polqual, polrelid), '') || coalesce(pg_get_expr(polwithcheck, polrelid), ''), ' ') from pg_policy where polname in ('meta_staff_ins', 'meta_staff_upd')) not like '%reminders%', 'F7: meta_staff_ins / meta_staff_upd no longer mention reminders');
+update public.staff_permissions set notes_tags = true where user_id = '00000000-0000-0000-0000-00000000000b';
+select pg_temp.as_user('00000000-0000-0000-0000-00000000000b'); set role authenticated;
+insert into public.student_meta (enrollment_id, tags) values (current_setting('dfa.f7')::bigint, array['ok']);
+reset role;
+select pg_temp.check(exists (select 1 from public.student_meta m join public.enrollments e on e.id = m.enrollment_id where e.full_name = 'TEST F7'), 'F7: notes_tags staff still write tags');
+update public.staff_permissions set notes_tags = false, reminders = false, record_payments = false where user_id = '00000000-0000-0000-0000-00000000000b';

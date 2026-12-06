@@ -1,7 +1,8 @@
 -- Money gate F1: the fee-reminder pause (paused, until, reason) is money data, so it moves out of student_meta
 -- (readable with view_students / notes_tags / reminders) into public.student_fee_pause.
--- Who can read or write it: admins, staff with record_payments, or staff with reminders who can also see money
--- (record_payments or discounts_refunds). A Teacher (view_students, batches, attendance, notes_tags) reads nothing.
+-- Who can read it: admins, staff with record_payments, or staff with reminders who can also see money
+-- (record_payments or discounts_refunds). Who can write it (F6): admins, or reminders AND money access.
+-- A Teacher (view_students, batches, attendance, notes_tags) reads nothing.
 -- Order: create table -> copy existing values -> repoint triggers -> drop the old columns (only after the copy).
 -- Re-runnable: every step checks what is already there.
 
@@ -19,6 +20,15 @@ $$;
 revoke all on function private.can_fee_pause() from public, anon;
 grant execute on function private.can_fee_pause() to authenticated, service_role;
 
+-- F6: writing a pause (insert/update) is narrower than reading it: admin, or reminders AND money access.
+-- record_payments alone can read the pause but cannot pause or resume through REST.
+create or replace function private.can_fee_pause_write() returns boolean
+language sql stable security definer set search_path to '' as $$
+  select private.is_admin() or (private.staff_can('reminders') and private.can_see_money())
+$$;
+revoke all on function private.can_fee_pause_write() from public, anon;
+grant execute on function private.can_fee_pause_write() to authenticated, service_role;
+
 create table if not exists public.student_fee_pause (
   enrollment_id bigint primary key references public.enrollments(id) on delete cascade,
   reminders_paused boolean not null default false,
@@ -35,15 +45,15 @@ grant all on public.student_fee_pause to service_role;
 drop policy if exists fee_pause_select on public.student_fee_pause;
 create policy fee_pause_select on public.student_fee_pause for select to authenticated using ((select private.can_fee_pause()));
 drop policy if exists fee_pause_ins on public.student_fee_pause;
-create policy fee_pause_ins on public.student_fee_pause for insert to authenticated with check ((select private.can_fee_pause()));
+create policy fee_pause_ins on public.student_fee_pause for insert to authenticated with check ((select private.can_fee_pause_write()));
 drop policy if exists fee_pause_upd on public.student_fee_pause;
-create policy fee_pause_upd on public.student_fee_pause for update to authenticated using ((select private.can_fee_pause())) with check ((select private.can_fee_pause()));
+create policy fee_pause_upd on public.student_fee_pause for update to authenticated using ((select private.can_fee_pause_write())) with check ((select private.can_fee_pause_write()));
 
 -- Guard: the same rules as RLS (belt and braces), resuming clears until/reason, stamps who/when.
 create or replace function private.student_fee_pause_guard() returns trigger
 language plpgsql security definer set search_path to '' as $$
 begin
-  if (select auth.uid()) is not null and not private.can_fee_pause() then
+  if (select auth.uid()) is not null and not private.can_fee_pause_write() then
     raise exception 'You cannot change reminder pauses.' using errcode = '42501';
   end if;
   if not new.reminders_paused then new.reminders_paused_until := null; new.pause_reason := null; end if;
@@ -113,6 +123,15 @@ begin
   if new.is_test is distinct from o_test then perform private.log_activity(new.enrollment_id, case when new.is_test then 'marked_test' else 'unmarked_test' end, case when new.is_test then 'Marked as TEST record' else 'TEST mark removed' end); end if;
   return new;
 end $$;
+
+-- F7: student_meta now holds tags + the TEST mark only, so writing it needs notes_tags (or admin); reminders no longer counts.
+drop policy if exists meta_staff_ins on public.student_meta;
+create policy meta_staff_ins on public.student_meta for insert to authenticated
+  with check ((select private.is_admin()) or (select private.staff_can('notes_tags')));
+drop policy if exists meta_staff_upd on public.student_meta;
+create policy meta_staff_upd on public.student_meta for update to authenticated
+  using ((select private.is_admin()) or (select private.staff_can('notes_tags')))
+  with check ((select private.is_admin()) or (select private.staff_can('notes_tags')));
 
 -- Only after the copy above: drop the old columns.
 alter table public.student_meta drop column if exists reminders_paused, drop column if exists reminders_paused_until, drop column if exists pause_reason;
