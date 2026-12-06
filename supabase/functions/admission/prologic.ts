@@ -52,6 +52,7 @@ export const ACTION_PERM: Record<string, PermKey | "any"> = {
   cert_images_status: "any",
   pro_dashboard: "view_students",
   pro_students: "view_students",
+  pro_doc_jobs: "view_students", /* R8: failed file-job errors on the card Files row (same people who can see the row) */
   pro_reveal: "see_contacts",
   student_info_get: "edit_student_info",
   student_info_save: "edit_student_info",
@@ -78,6 +79,43 @@ export const STAFF_ACTIONS = new Set(Object.keys(ACTION_PERM));
 /** What staff see instead of raw provider / document errors (bounce texts usually contain the student's email). */
 export const STAFF_MAIL_ERR = "Not delivered (an admin can see the details)";
 export const STAFF_DOC_ERR = "Failed (an admin can see the details)";
+/** Safe, short last_error for the Files row. Staff never see the raw text (bounce lines often include the student's email). Admins get a truncated line with tokens and stack frames removed. */
+export const JOB_ERR_MAX = 180;
+export const JOB_KIND_LABEL: Record<string, string> = { admission: "Admission form", receipt: "Fee receipt", welcome: "Welcome email" };
+export function sanitizeJobError(raw: unknown, max = JOB_ERR_MAX): string {
+  let t = String(raw ?? "").replace(/\r\n/g, "\n");
+  t = t.split("\n").filter((ln) => !/^\s*at\s+/.test(ln)).join(" ");
+  t = t.replace(/\s+/g, " ").trim();
+  t = t.replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[token]");
+  t = t.replace(/\b(sk_live_|sk_test_|re_)[A-Za-z0-9]+/g, "[redacted]");
+  t = t.replace(/\b(api[_-]?key|secret|token|password|authorization)\s*[:=]\s*\S+/gi, "$1: [redacted]");
+  if (!t) return "";
+  if (t.length > max) {
+    const cut = t.slice(0, Math.max(1, max - 1));
+    t = (cut.replace(/\s+\S*$/, "") || cut).trimEnd() + "…";
+  }
+  return t;
+}
+export type JobErrorView = { kind: string; label: string; status: string; last_error: string };
+/** Failed / retrying jobs only, already safe to show. Receipt jobs are omitted without money access. */
+export function visibleJobErrors(jobs: unknown, role: string, money = true): JobErrorView[] {
+  if (!Array.isArray(jobs)) return [];
+  const out: JobErrorView[] = [];
+  for (const j of jobs as any[]) {
+    if (!j || !j.last_error) continue;
+    if (j.status !== "error" && j.status !== "pending") continue;
+    if (!money && /receipt/i.test(String(j.kind || ""))) continue;
+    const kind = String(j.kind || "");
+    out.push({
+      kind,
+      label: JOB_KIND_LABEL[kind] || "File job",
+      status: String(j.status || ""),
+      last_error: role === "admin" ? sanitizeJobError(j.last_error) : STAFF_DOC_ERR,
+    });
+  }
+  return out;
+}
+
 /** Email log rows for the given role: admins get the raw error, staff only that something failed. */
 export function redactMailRows<T extends { error?: unknown }>(rows: T[], role: string): T[] {
   return role === "admin" ? rows : rows.map((x) => ({ ...x, error: x.error ? STAFF_MAIL_ERR : null }));

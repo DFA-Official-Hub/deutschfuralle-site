@@ -632,7 +632,11 @@ function staffPermsDlg(a,again){
      applied or a save is running (no double submit), and the result is checked against what the server stored. */
   var NAME=a.full_name||a.username||'this staff member',busy=0,pend=0,PL={teacher:'Teacher',front_desk:'Front desk'};
   var pres=[].slice.call(f.querySelectorAll('[data-pre]')).filter(function(b){return b.dataset.pre!=='clear'});
-  function sync(){ok.disabled=!!(busy||pend);ok.setAttribute('aria-busy',busy||pend?'true':'false')}
+  var cancel=f.querySelector('[value=cancel]');
+  function sync(){ok.disabled=!!(busy||pend);ok.setAttribute('aria-busy',busy||pend?'true':'false');if(cancel){cancel.disabled=!!busy;cancel.setAttribute('aria-busy',busy?'true':'false')}g.dataset.saving=busy?'1':''}
+  /* R8: Cancel, Esc and the dialog cancel event must not close the box while Save is still running */
+  g.addEventListener('cancel',function(ev){if(busy)ev.preventDefault()});
+
   function note(t,bad){m.textContent=t;m.classList.toggle('adm-err',!!bad)}
   pres.forEach(function(b){b.disabled=true;b.setAttribute('aria-busy','true')});pend++;sync(); /* Save waits for the presets too (about a second) */
   var PP=getPresets();PP.then(function(P){pend--;sync();pres.forEach(function(b){b.disabled=false;b.removeAttribute('aria-busy')});if(!P)note('The presets could not be loaded. Switch the permissions on by hand.',true)});
@@ -641,17 +645,33 @@ function staffPermsDlg(a,again){
     pend++;sync();note('Applying the '+PL[n]+' preset…');var P=await PP;if(!P){PP=getPresets();P=await PP}pend--;sync();
     if(!g.open)return;if(!P||!P[n]){note('The preset could not be loaded. Switch the permissions on by hand.',true);return}
     apply(P[n]);note(PL[n]+' preset applied. Press Save to keep it.')}});
-  f.onsubmit=async function(ev){if(ev.submitter&&ev.submitter.value==='cancel')return;ev.preventDefault();if(busy||pend)return;busy=1;sync();note('Saving…');
+  f.onsubmit=async function(ev){if(ev.submitter&&ev.submitter.value==='cancel'){if(busy)ev.preventDefault();return}ev.preventDefault();if(busy||pend)return;busy=1;sync();note('Saving…');
     var perms={};PERM_UI.forEach(function(x){perms[x[0]]=!!(f.elements[x[0]]&&f.elements[x[0]].checked)});var dis=!!(f.elements.disabled&&f.elements.disabled.checked);
-    var r=await inv('pro_staff_perms',{user_id:a.id,perms:perms,disabled:dis});busy=0;sync();
-    if(!(r.data&&r.data.ok)){note(err(r,'Could not save the permissions.')+' Nothing was changed.',true);return}
-    if(!permsMatch(perms,dis,r.data)){note('The saved permissions do not match what you picked. Close this, reload the list and check again.',true);return}
-    var on=PERM_UI.filter(function(x){return perms[x[0]]}).map(function(x){return x[1]});
-    var same=!!a.disabled===dis&&PERM_UI.every(function(x){return !!p[x[0]]===perms[x[0]]});
-    g.close();toast((same?'Saved, nothing changed for ':'Saved for ')+NAME+': '+(dis?'staff access switched off.':on.length?on.join(', ')+'.':'everything off.'));if(again)again()}
+    var r=null,stored=null;
+    /* R8b (B30-1): always clear busy; 25s client timeout; after a throw/timeout, re-read the stored flags (the server may still have saved) */
+    try{
+      try{r=await withTimeout(inv('pro_staff_perms',{user_id:a.id,perms:perms,disabled:dis}),PERM_SAVE_MS)}
+      catch(e){r=null}
+      if(!r){note('Checking…');stored=await readStoredPerms(a.id)}
+      var out=permsSaveOutcome(perms,dis,{perms:p,disabled:!!a.disabled},r,stored);
+      if(!out.ok){var fail=out.server?err(r,'Could not save the permissions.')+' Nothing was changed.':out.msg;if(g.open)note(fail,true);else toast(fail);return}
+      var msg=permsSavedToast(NAME,perms,dis,p,!!a.disabled);
+      if(g.open)g.close();toast(msg);if(again)again()
+    }finally{busy=0;sync()}
+}
 }
 /* R7: Save only reports success when the server's stored row equals what was sent */
 function permsMatch(sent,dis,res){var p=res&&res.perms;if(!p)return false;if(!!res.disabled!==!!dis)return false;return PERM_UI.every(function(x){return !!p[x[0]]===!!sent[x[0]]})}
+var PERM_SAVE_MS=25000;
+function withTimeout(p,ms){ms=ms==null?PERM_SAVE_MS:ms;return new Promise(function(res,rej){var t=setTimeout(function(){rej(Object.assign(new Error('timeout'),{code:'timeout'}))},ms);Promise.resolve(p).then(function(v){clearTimeout(t);res(v)},function(e){clearTimeout(t);rej(e)})})}
+async function readStoredPerms(id){try{var r=await withTimeout(inv('pro_accounts'),15000);var rows=r&&r.data&&(r.data.rows||r.data)||[];var row=(Array.isArray(rows)?rows:[]).find(function(x){return x&&x.id===id});if(!row)return null;var pm=row.perms||{};return {perms:pm,disabled:!!(row.disabled||pm.disabled)}}catch(e){return null}}
+/* After a timeout or a thrown invoke the server may still have saved, so we re-read. "Nothing was changed" only when the stored flags still match the ones we started with. */
+function permsSaveOutcome(picked,dis,before,res,stored){if(res&&res.data&&res.data.ok){if(permsMatch(picked,dis,res.data))return {ok:true};return {ok:false,msg:'The saved permissions do not match what you picked. Close this, reload the list and check again.'}}
+  if(res)return {ok:false,server:true};
+  if(stored&&permsMatch(picked,dis,stored))return {ok:true,late:true};
+  if(stored&&permsMatch(before.perms||{},!!before.disabled,stored))return {ok:false,msg:'Could not save the permissions. Nothing was changed.'};
+  return {ok:false,msg:'Could not confirm the save. Please reopen and check.'}}
+function permsSavedToast(name,perms,dis,prevP,prevDis){var on=PERM_UI.filter(function(x){return perms[x[0]]}).map(function(x){return x[1]});var same=!!prevDis===dis&&PERM_UI.every(function(x){return !!prevP[x[0]]===perms[x[0]]});return (same?'Saved, nothing changed for ':'Saved for ')+name+': '+(dis?'staff access switched off.':on.length?on.join(', ')+'.':'everything off.')}
 
 /* =================================================================================================
    Reviews
