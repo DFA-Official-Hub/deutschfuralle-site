@@ -19,7 +19,7 @@ truncate public.net_calls;
 
 -- 1. invited login. GoTrue: the invite leaves '' ; opening the link stores a temporary password ('' -> temp); the person then chooses theirs (temp -> chosen).
 insert into auth.users (id, email, encrypted_password, invited_at) values ('00000000-0000-0000-0000-0000000004a1', 'Newstaff@Test.Local', '', now());
-update auth.users set encrypted_password = 'temp-hash' where id = '00000000-0000-0000-0000-0000000004a1';
+update auth.users set encrypted_password = 'temp-hash', last_sign_in_at = now() where id = '00000000-0000-0000-0000-0000000004a1';  -- GoTrue sets last_sign_in_at in the same request as the temp password
 select pg_temp.check((select count(*) from public.net_calls) = 0, 'B23-1: the temporary password GoTrue stores when the invite is opened sends no email');
 -- the security function writes login_ok / code_ok BEFORE the password is set (that was the v12 bug): it must not matter
 insert into public.login_events (user_id, kind) values ('00000000-0000-0000-0000-0000000004a1', 'login_ok'), ('00000000-0000-0000-0000-0000000004a1', 'code_ok');
@@ -56,7 +56,7 @@ select pg_temp.check((select count(*) from public.net_calls) = 1 and (select cou
 -- 5. NULL password (handled like empty for an invitee); null -> password for a non-invited row and unrelated updates send nothing, as before
 truncate public.net_calls;
 insert into auth.users (id, email, invited_at) values ('00000000-0000-0000-0000-0000000004e1', 'nullpw@test.local', now());
-update auth.users set encrypted_password = 'temp' where id = '00000000-0000-0000-0000-0000000004e1';
+update auth.users set encrypted_password = 'temp', last_sign_in_at = now() where id = '00000000-0000-0000-0000-0000000004e1';
 update auth.users set encrypted_password = 'mine' where id = '00000000-0000-0000-0000-0000000004e1';
 select pg_temp.check((select count(*) from public.net_calls) = 0 and (select count(*) from public.login_events where user_id = '00000000-0000-0000-0000-0000000004e1' and kind in ('pw_temp','pw_first')) = 2, 'B23-1: an invitee stored with a NULL password follows the same quiet path');
 insert into auth.users (id, email) values ('00000000-0000-0000-0000-0000000004c1', 'oauth@test.local');
@@ -68,6 +68,42 @@ select pg_temp.check((select count(*) from public.net_calls) = 0, 'R4: null -> p
 truncate public.net_calls;
 update auth.users set encrypted_password = 'reset' where id = '00000000-0000-0000-0000-0000000004e1';
 select pg_temp.check((select count(*) from public.net_calls) = 1, 'B23-1: a reset after the password was chosen still emails');
+
+-- 6b. T23-1: the second quiet change needs a pw_temp younger than 60 minutes AND last_sign_in_at within 120s of that pw_temp (no later sign-in) AND no pw_first.
+-- Opening the invite is simulated by storing the temp password and setting last_sign_in_at; timestamps are then moved back so we don't have to wait.
+-- 30 s after opening: still the real set-password flow, quiet
+truncate public.net_calls;
+insert into auth.users (id, email, encrypted_password, invited_at) values ('00000000-0000-0000-0000-0000000004f1', 't30s@test.local', '', now());
+update auth.users set encrypted_password = 'temp-30', last_sign_in_at = now() - interval '30 seconds' where id = '00000000-0000-0000-0000-0000000004f1';
+update public.login_events set created_at = now() - interval '30 seconds' where user_id = '00000000-0000-0000-0000-0000000004f1' and kind = 'pw_temp';
+update auth.users set encrypted_password = 'chosen-30' where id = '00000000-0000-0000-0000-0000000004f1';
+select pg_temp.check((select count(*) from public.net_calls) = 0 and (select count(*) from public.login_events where user_id = '00000000-0000-0000-0000-0000000004f1' and kind = 'pw_first') = 1, 'T23-1: password set 30 seconds after the invite is opened is quiet (pw_first recorded)');
+
+-- 45 min after opening: still inside the hour, last_sign_in still the invite session, quiet
+truncate public.net_calls;
+insert into auth.users (id, email, encrypted_password, invited_at) values ('00000000-0000-0000-0000-0000000004f2', 't45m@test.local', '', now());
+update auth.users set encrypted_password = 'temp-45', last_sign_in_at = now() - interval '45 minutes' where id = '00000000-0000-0000-0000-0000000004f2';
+update public.login_events set created_at = now() - interval '45 minutes' where user_id = '00000000-0000-0000-0000-0000000004f2' and kind = 'pw_temp';
+update auth.users set encrypted_password = 'chosen-45' where id = '00000000-0000-0000-0000-0000000004f2';
+select pg_temp.check((select count(*) from public.net_calls) = 0 and (select count(*) from public.login_events where user_id = '00000000-0000-0000-0000-0000000004f2' and kind = 'pw_first') = 1, 'T23-1: password set 45 minutes after the invite is opened is still quiet');
+
+-- Forgot 10 min later: recovery sign-in moves last_sign_in_at, so the 120s window is missed and the reset emails (no pw_first)
+truncate public.net_calls;
+insert into auth.users (id, email, encrypted_password, invited_at) values ('00000000-0000-0000-0000-0000000004f3', 'forgot10@test.local', '', now());
+update auth.users set encrypted_password = 'temp-f10', last_sign_in_at = now() - interval '10 minutes' where id = '00000000-0000-0000-0000-0000000004f3';
+update public.login_events set created_at = now() - interval '10 minutes' where user_id = '00000000-0000-0000-0000-0000000004f3' and kind = 'pw_temp';
+update auth.users set last_sign_in_at = now() where id = '00000000-0000-0000-0000-0000000004f3';  -- recovery sign-in
+update auth.users set encrypted_password = 'reset-f10' where id = '00000000-0000-0000-0000-0000000004f3';
+select pg_temp.check((select count(*) from public.net_calls) = 1 and (select count(*) from public.login_events where user_id = '00000000-0000-0000-0000-0000000004f3' and kind = 'pw_first') = 0, 'T23-1: a Forgot reset 10 minutes after opening the invite emails');
+
+-- 3 h later, same session (last_sign_in_at still the invite): pw_temp is older than 60 minutes, so it emails
+truncate public.net_calls;
+insert into auth.users (id, email, encrypted_password, invited_at) values ('00000000-0000-0000-0000-0000000004f4', 'late3h@test.local', '', now());
+update auth.users set encrypted_password = 'temp-3h', last_sign_in_at = now() - interval '3 hours' where id = '00000000-0000-0000-0000-0000000004f4';
+update public.login_events set created_at = now() - interval '3 hours' where user_id = '00000000-0000-0000-0000-0000000004f4' and kind = 'pw_temp';
+update auth.users set encrypted_password = 'stolen-3h' where id = '00000000-0000-0000-0000-0000000004f4';
+select pg_temp.check((select count(*) from public.net_calls) = 1 and (select count(*) from public.login_events where user_id = '00000000-0000-0000-0000-0000000004f4' and kind = 'pw_first') = 0, 'T23-1: a password set 3 hours later (same session) emails');
+
 
 -- 7. invite state comes from the auth fields, not login_events
 insert into auth.users (id, email, encrypted_password, invited_at) values

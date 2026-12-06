@@ -6,9 +6,12 @@
 --    ('' -> hash, signupVerify) and the person then chooses their own ('temp hash' -> hash). Neither is a password *change* the person should be told about
 --    (the invite email is the notice), so for an invited login (invited_at set):
 --      '' (or null) -> hash           first change  : quiet, event 'pw_temp'
---      hash -> hash, 'pw_temp' on record, no 'pw_first' yet   second change: quiet, event 'pw_first' (the password they chose)
---    Anything else (a later change, a reset after that, a student or any non-invited login, an invitee who already had a password) sends the
---    notice exactly as before. This does NOT depend on login_events login_ok / code_ok: the security function writes login_ok before the password is set.
+--      hash -> hash, and ALL of: a pw_temp younger than 60 minutes, last_sign_in_at within 120s of that pw_temp
+--      (no sign-in since the invite was opened; a Forgot recovery sign-in moves last_sign_in_at), and no earlier pw_first
+--      second change: quiet, event 'pw_first' (the password they chose)
+--    Anything else (a later change, a Forgot reset after opening the link, a stolen session hours later, a student or any
+--    non-invited login, an invitee who already had a password) sends the notice exactly as before. This does NOT depend on
+--    login_events login_ok / code_ok: the security function writes login_ok before the password is set.
 create or replace function private.notify_password_change()
 returns trigger
 language plpgsql
@@ -22,7 +25,10 @@ begin
         insert into public.login_events (user_id, email, kind) values (new.id, lower(new.email), 'pw_temp');
         return new;
       end if;
-      if exists (select 1 from public.login_events e where e.user_id = new.id and e.kind = 'pw_temp')
+      if exists (select 1 from public.login_events e where e.user_id = new.id and e.kind = 'pw_temp'
+                   and e.created_at > now() - interval '60 minutes'
+                   and new.last_sign_in_at is not null
+                   and abs(extract(epoch from (new.last_sign_in_at - e.created_at))) < 120)
          and not exists (select 1 from public.login_events e where e.user_id = new.id and e.kind = 'pw_first') then
         insert into public.login_events (user_id, email, kind) values (new.id, lower(new.email), 'pw_first');
         return new;
