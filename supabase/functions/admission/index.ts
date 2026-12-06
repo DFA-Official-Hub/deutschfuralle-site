@@ -9,7 +9,7 @@ import { fromRegistration, effective, cleanOverrides, diff as infoDiff, FIELDS a
 import { recompute, checkCorrection, live as livePays, feeRow, payStatus, type Pay } from "./payfix.ts";
 import { handlePro, logActivity, setMailer, setInviteMailer } from "./pro.ts";
 import { withAudit } from "./audit.ts";
-import { allowed, denyMessage, parsePerms, parseOffsets, stageFor, isPaused, cleanRef, verifySvix, deliveryFrom, confirmOk, CONFIRM_WORDS, redactDocs, redactMailRows, isRefundGuard, shapeStudentInfoGet, shapeStudentInfoSave, staffInfoSaveError, mergeStaffStudentInfo, studentInfoLockUpdate, studentInfoWriteConflict, STUDENT_INFO_CONFLICT, type StaffPerms } from "./prologic.ts";
+import { allowed, denyMessage, canSeeMoney, docsNoMoney, mailRowsNoMoney, resendNeedsMoney, NEEDS_MONEY_MSG, parsePerms, parseOffsets, stageFor, isPaused, cleanRef, verifySvix, deliveryFrom, confirmOk, CONFIRM_WORDS, redactDocs, redactMailRows, isRefundGuard, shapeStudentInfoGet, shapeStudentInfoSave, staffInfoSaveError, mergeStaffStudentInfo, studentInfoLockUpdate, studentInfoWriteConflict, STUDENT_INFO_CONFLICT, type StaffPerms } from "./prologic.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { SAFE, safe, dbMessage, logServerError } from "./safeerr.ts";
 import { normalize as normPlan, next as nextInst, planCount, lockedRows, checkLocked, payLabel, settle, method as payMethod, type Inst } from "./plan.ts";
@@ -128,9 +128,12 @@ async function runReminders(db: any) {
   const rows = (await db.from("enrollments").select(ENR_SEL).in("status", ["active"]).gt("balance_due", 0).not("due_date", "is", null).lt("reminder_stage", 3)).data || [];
   // Admin portal: schedule (days around the due date) and per-student pause; TEST records never get reminders.
   const offs = parseOffsets((await db.from("site_settings").select("value").eq("key", "reminder_offsets").maybeSingle()).data?.value);
-  const metas = rows.length ? new Map((((await db.from("student_meta").select("enrollment_id,reminders_paused,reminders_paused_until,is_test").in("enrollment_id", rows.map((e: any) => e.id))).data) || []).map((m: any) => [m.enrollment_id, m])) : new Map();
+  const ids = rows.map((e: any) => e.id);
+  const metas = rows.length ? new Map((((await db.from("student_meta").select("enrollment_id,is_test").in("enrollment_id", ids)).data) || []).map((m: any) => [m.enrollment_id, m])) : new Map();
+  // F1: the pause is in student_fee_pause (money-gated table); the service role reads it here
+  const pauses = rows.length ? new Map((((await db.from("student_fee_pause").select("enrollment_id,reminders_paused,reminders_paused_until").in("enrollment_id", ids)).data) || []).map((m: any) => [m.enrollment_id, m])) : new Map();
   for (const e of rows) {
-    const mt: any = metas.get(e.id); if (mt?.is_test || isPaused(mt, t)) continue;
+    const mt: any = metas.get(e.id); if (mt?.is_test || isPaused(pauses.get(e.id), t)) continue;
     const due = String(e.due_date).slice(0, 10);
     const stage = stageFor(t, due, offs);
     if (!stage || stage <= e.reminder_stage) continue;
@@ -768,17 +771,24 @@ const serveReq = withAudit(async (req) => {
       return json({ ok: true });
     }
     if (body.action === "status") return json({ sending: (await sendingOn()) ? "on" : "off" });
-    if (body.action === "docs_status") return json(redactDocs(await docsStatus(db, Number(body.id)), role));
+    // F5: staff without money access get no invoice number, receipt state or receipt names, and cannot send receipts or reminders
+    const money = canSeeMoney(role, perms), noMoney = (r: any) => money ? r : docsNoMoney(r);
+    if (body.action === "docs_status") return json(noMoney(redactDocs(await docsStatus(db, Number(body.id)), role)));
     if (body.action === "process_docs") {
       const id = Number(body.id);
       await enqueueDocJobs(db, id);
       const r: any = await processNextDocJob(db, id, u.user.id);
-      return json(r, r.code || 200);
+      return json(noMoney(r), r.code || 200);
     }
-    if (body.action === "resend") { const r: any = await resendDocs(db, Number(body.id), Array.isArray(body.items) ? body.items.map(String) : [], u.user.id); return json(redactDocs(r, role), r.code || 200); }
+    if (body.action === "resend") {
+      const items = Array.isArray(body.items) ? body.items.map(String) : [];
+      if (!money && resendNeedsMoney(items)) return json({ error: NEEDS_MONEY_MSG }, 403);
+      const r: any = await resendDocs(db, Number(body.id), items, u.user.id); return json(noMoney(redactDocs(r, role)), r.code || 200);
+    }
     if (body.action === "email_log") {
       const r = await db.from("email_log").select("kind,items,status,created_at,error").eq("enrollment_id", Number(body.id)).order("created_at", { ascending: false }).limit(20);
-      return json({ log: redactMailRows(r.data || [], role) });
+      const rows = redactMailRows(r.data || [], role);
+      return json({ log: money ? rows : mailRowsNoMoney(rows) });
     }
     if (body.action === "email_resend") {
       // QA2: admin-only (allowed() keeps staff out). Sends the same thing again and writes a new email_log row.

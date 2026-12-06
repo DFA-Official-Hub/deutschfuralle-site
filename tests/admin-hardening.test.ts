@@ -200,7 +200,8 @@ Deno.test("R2-2: staff search matches contacts only on the exact full email or a
 });
 
 Deno.test("staff payment slips behind the flag and logged; staff email log hides raw errors; payment void guard mapped to 409", async () => {
-  assertFalse(allowed("staff", "pro_proof_url")); assert(allowed("staff", "pro_proof_url", { ...emptyPerms(), open_payment_slips: true }));
+  assertFalse(allowed("staff", "pro_proof_url")); assert(allowed("staff", "pro_proof_url", { ...emptyPerms(), open_payment_slips: true, record_payments: true }));
+  assertFalse(allowed("staff", "pro_proof_url", { ...emptyPerms(), open_payment_slips: true }), "F3: slips also need money access");
   const db = fakeDb((c) => c.table === "payments" ? { data: { id: 9, enrollment_id: 1, invoice_no: "INV-1", proof_url: "https://drive.google.com/file/d/abcdefghijklmnopqrstu/view" } } : c.table === "profiles" ? { data: { full_name: "Staff One" } } : { data: null });
   const r = await handlePro(db, { action: "pro_proof_url", payment_id: 9 }, staff, "staff", ctx);
   assertEquals(r!.status, 200);
@@ -229,9 +230,9 @@ Deno.test("R3-1: legacy email_log, docs_status and resend never give staff raw e
   assertEquals(redactDocs(ds, "admin"), ds);
   assertEquals(redactDocs({ ok: true, docs_error: null, jobs: [] }, "staff").docs_error, null);
   // wired into the three staff-callable actions
-  assertMatch(IDX, /body\.action === "docs_status"\) return json\(redactDocs\(await docsStatus\(db, Number\(body\.id\)\), role\)\);/);
-  assertMatch(IDX, /return json\(\{ log: redactMailRows\(r\.data \|\| \[\], role\) \}\);/);
-  assertMatch(IDX, /u\.user\.id\); return json\(redactDocs\(r, role\), r\.code \|\| 200\); \}/);
+  assertMatch(IDX, /body\.action === "docs_status"\) return json\(noMoney\(redactDocs\(await docsStatus\(db, Number\(body\.id\)\), role\)\)\);/);
+  assertMatch(IDX, /const rows = redactMailRows\(r\.data \|\| \[\], role\);\n\s+return json\(\{ log: money \? rows : mailRowsNoMoney\(rows\) \}\);/);
+  assertMatch(IDX, /u\.user\.id\); return json\(noMoney\(redactDocs\(r, role\)\), r\.code \|\| 200\);/);
   const docs = { ...emptyPerms(), documents_emails: true }; assert(allowed("staff", "email_log", docs) && allowed("staff", "docs_status", docs), "staff with documents_emails keep the actions, only the texts are hidden"); assertFalse(allowed("staff", "email_log"));
 });
 

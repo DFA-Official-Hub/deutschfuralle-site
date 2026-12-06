@@ -77,7 +77,7 @@ Deno.test("money gate: preset sweep (Teacher has no money flag; Front desk keeps
 Deno.test("money gate: stripMoney omits the keys (not null)", () => {
   const s = stripMoney(ENR);
   for (const k of MONEY_ENR_FIELDS) assertFalse(k in s, k);
-  assertEquals(s.full_name, "TEST A"); assertEquals(s.invoice_no, "INV-2026-0001");
+  assertEquals(s.full_name, "TEST A"); assertFalse("invoice_no" in s, "F5: invoice_no is money too");
 });
 
 Deno.test("money gate: Teacher pro_students rows have no money fields and no payments are read", async () => {
