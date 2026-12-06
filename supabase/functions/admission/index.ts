@@ -314,7 +314,8 @@ async function processNextDocJob(db: any, enrollmentId: number, by: string | nul
     return { ok: true, step: "welcome", email: r };
   } catch (x) {
     const err = String((x as Error).message || x).slice(0, 300);
-    await db.from("enrollments").update({ docs_error: err }).eq("id", enrollmentId);
+    // docs_error is readable by the student on their own row; keep the raw text in the log and on doc_jobs (admin-only)
+    await db.from("enrollments").update({ docs_error: SAFE.doc }).eq("id", enrollmentId);
     await db.from("doc_jobs").update({ status: "error", last_error: err, updated_at: new Date().toISOString() }).eq("id", job.id);
     return { error: safe("doc_job_" + job.kind, x, "doc"), code: 500, step: job.kind };
   }
@@ -516,7 +517,7 @@ const serveReq = withAudit(async (req) => {
         const kind = body.kind === "receipt" ? "receipt" : "admission";
         if ((kind === "receipt" ? e.receipt_file : e.admission_file) && !body.rebuild) return json({ ok: true, kind, existed: true });
         try { await buildOne(db, e, kind); return json({ ok: true, kind }); }
-        catch (x) { const m = String((x as Error).message || x).slice(0, 300); await db.from("enrollments").update({ docs_error: m }).eq("id", e.id); return json({ error: safe("build_doc", x, "doc") }, 500); }
+        catch (x) { await db.from("enrollments").update({ docs_error: SAFE.doc }).eq("id", e.id); return json({ error: safe("build_doc", x, "doc") }, 500); }
       }
       if (body.action === "settings_get") { const se = (await db.from("site_settings").select("value").eq("key", "send_emails").maybeSingle()).data; return json({ certificates: await imagesOn(db), emails: se?.value === "on", resend: !!env("RESEND_API_KEY"), smtp: !!env("ADMISSION_SMTP_PASS"), smtp_fallback: smtpFallbackOn(), forced: env("SEND_EMAILS") || null }); }
       if (body.action === "cleanup_doc_jobs") return json(await cleanupDocJobs(db, Number(body.days) > 0 ? Number(body.days) : 30));
@@ -696,7 +697,7 @@ const serveReq = withAudit(async (req) => {
       const kind = body.kind === "receipt" ? "receipt" : "admission";
       if ((kind === "receipt" ? e.receipt_file : e.admission_file) && !body.rebuild) return json({ ok: true, kind, existed: true });
       try { await buildOne(db, e, kind); return json({ ok: true, kind }); }
-      catch (x) { const m = String((x as Error).message || x).slice(0, 300); await db.from("enrollments").update({ docs_error: m }).eq("id", e.id); return json({ error: safe("build_doc", x, kind === "receipt" ? "receipt" : "admissionForm") }, 500); }
+      catch (x) { await db.from("enrollments").update({ docs_error: SAFE[kind === "receipt" ? "receipt" : "admissionForm"] }).eq("id", e.id); return json({ error: safe("build_doc", x, kind === "receipt" ? "receipt" : "admissionForm") }, 500); }
     }
     if (body.action === "welcome") {
       const id = Number(body.id);
