@@ -9,7 +9,7 @@ import { fromRegistration, effective, cleanOverrides, diff as infoDiff, FIELDS a
 import { recompute, checkCorrection, live as livePays, feeRow, payStatus, type Pay } from "./payfix.ts";
 import { handlePro, logActivity, setMailer, setInviteMailer } from "./pro.ts";
 import { withAudit } from "./audit.ts";
-import { allowed, denyMessage, canSeeMoney, docsNoMoney, mailRowsNoMoney, resendNeedsMoney, NEEDS_MONEY_MSG, parsePerms, parseOffsets, stageFor, isPaused, cleanRef, verifySvix, deliveryFrom, confirmOk, CONFIRM_WORDS, redactDocs, redactMailRows, isRefundGuard, shapeStudentInfoGet, shapeStudentInfoSave, staffInfoSaveError, mergeStaffStudentInfo, studentInfoLockUpdate, studentInfoWriteConflict, STUDENT_INFO_CONFLICT, type StaffPerms } from "./prologic.ts";
+import { allowed, denyMessage, canSeeMoney, reminderInputs, docsNoMoney, mailRowsNoMoney, resendNeedsMoney, NEEDS_MONEY_MSG, parsePerms, parseOffsets, stageFor, isPaused, cleanRef, verifySvix, deliveryFrom, confirmOk, CONFIRM_WORDS, redactDocs, redactMailRows, isRefundGuard, shapeStudentInfoGet, shapeStudentInfoSave, staffInfoSaveError, mergeStaffStudentInfo, studentInfoLockUpdate, studentInfoWriteConflict, STUDENT_INFO_CONFLICT, type StaffPerms } from "./prologic.ts";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { SAFE, safe, dbMessage, logServerError } from "./safeerr.ts";
 import { normalize as normPlan, next as nextInst, planCount, lockedRows, checkLocked, payLabel, settle, method as payMethod, type Inst } from "./plan.ts";
@@ -129,9 +129,21 @@ async function runReminders(db: any) {
   // Admin portal: schedule (days around the due date) and per-student pause; TEST records never get reminders.
   const offs = parseOffsets((await db.from("site_settings").select("value").eq("key", "reminder_offsets").maybeSingle()).data?.value);
   const ids = rows.map((e: any) => e.id);
-  const metas = rows.length ? new Map((((await db.from("student_meta").select("enrollment_id,is_test").in("enrollment_id", ids)).data) || []).map((m: any) => [m.enrollment_id, m])) : new Map();
-  // F1: the pause is in student_fee_pause (money-gated table); the service role reads it here
-  const pauses = rows.length ? new Map((((await db.from("student_fee_pause").select("enrollment_id,reminders_paused,reminders_paused_until").in("enrollment_id", ids)).data) || []).map((m: any) => [m.enrollment_id, m])) : new Map();
+  if (!rows.length) return { ok: true, today: t, sent: out };
+  // F1: the pause is in student_fee_pause (money-gated table); the service role reads it here.
+  // F8: if the TEST or the pause read fails, abort (logged, nothing sent) instead of treating it as "none".
+  const [metaRes, pauseRes] = await Promise.all([
+    db.from("student_meta").select("enrollment_id,is_test").in("enrollment_id", ids),
+    db.from("student_fee_pause").select("enrollment_id,reminders_paused,reminders_paused_until").in("enrollment_id", ids),
+  ]);
+  const inp = reminderInputs(metaRes, pauseRes);
+  if (inp.abort) {
+    logServerError("reminders", inp.error, { step: inp.abort, aborted: true, due: rows.length });
+    await logActivity(db, null, null, "reminders_aborted", `Fee reminder run stopped: the ${inp.abort === "test_query" ? "TEST marks" : "reminder pauses"} could not be read. Nothing was sent.`, { step: inp.abort, due: rows.length });
+    return { ok: false, aborted: true, step: inp.abort, today: t, sent: [] };
+  }
+  if (inp.pauseTableMissing) logServerError("reminders", pauseRes.error, { step: "pause_table_missing", note: "student_fee_pause not created yet (migration 20261126100000 pending); treated as no pauses" });
+  const metas = inp.metas, pauses = inp.pauses;
   for (const e of rows) {
     const mt: any = metas.get(e.id); if (mt?.is_test || isPaused(pauses.get(e.id), t)) continue;
     const due = String(e.due_date).slice(0, 10);

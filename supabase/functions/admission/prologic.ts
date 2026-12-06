@@ -320,9 +320,13 @@ export function reminderRowNoMoney<T extends Record<string, any>>(r: T): T {
 /** Activity rows about money (payments, activations, corrections, discounts, refunds, plans) are left out without money access. */
 export const MONEY_ACTIVITY = /^(record_payment|payment|activate|adjust|set_plan|set_due|refund|discount|reminder)/;
 /** F4: also the reminder pause/resume rows ("Fee reminders paused until …: reason") and anything naming a receipt or invoice. */
-export const MONEY_ACTIVITY_SUMMARY = /^(Fee reminders (paused|resumed)|Payment |Fee receipt|Receipt )/i;
+export const MONEY_ACTIVITY_SUMMARY = /^(Fee reminders (paused|resumed)|Payment |Fee receipt|Receipt |Exported (payments|discounts|adjustments|refunds))/i;
+/** email_resent rows name what went out: "Email sent again (reminder-manual: reminder)", "(payment: receipt)", "(welcome: admission, receipt)". */
+export const MONEY_RESENT_SUMMARY = /^Email sent again \([^)]*\b(receipt|reminder|payment|adjustment|adj:)/i;
 export function isMoneyActivity(action: unknown, summary?: unknown): boolean {
-  return MONEY_ACTIVITY.test(String(action || "")) || MONEY_ACTIVITY_SUMMARY.test(String(summary || ""));
+  const a = String(action || ""), t = String(summary || "");
+  return MONEY_ACTIVITY.test(a) || MONEY_ACTIVITY_SUMMARY.test(t) || (a === "email_resent" && MONEY_RESENT_SUMMARY.test(t))
+    || (a === "export" && /^Exported (payments|discounts)/i.test(t));
 }
 /** Email kinds that are about money: payment receipts, reminders, adjustment (discount/refund) mails. */
 export const MONEY_MAIL_KIND = /^(payment|receipt|reminder|adjust|refund|discount)/;
@@ -644,3 +648,26 @@ export const FIXED_ERR = {
   delTest: "Could not delete the TEST records. Try again.",
   revoke: "Could not save. Reload and try again.",
 } as const;
+
+/* ---- F8: the daily reminder run reads the TEST marks and the pauses before it sends anything -------------------
+ * If either read fails, the run ABORTS (logged, nothing sent): a failed read must never mean "no pauses / no TEST rows".
+ * One exception, for the deploy order (code ships before migration 20261126100000): student_fee_pause not existing yet
+ * (Postgres 42P01 or PostgREST PGRST205, naming that table) counts as "no pauses". Before the deploy we check that
+ * 0 students are paused, so nothing changes in that window. Any other error on that table still aborts. */
+export function isMissingTable(err: { code?: unknown; message?: unknown } | null | undefined, table: string): boolean {
+  if (!err) return false;
+  const code = String(err.code || ""), msg = String(err.message || "");
+  return (code === "42P01" || code === "PGRST205") && msg.includes(table);
+}
+export type ReminderInputs = { abort: null | "test_query" | "pause_query"; error?: unknown; pauseTableMissing: boolean; metas: Map<number, any>; pauses: Map<number, any> };
+export function reminderInputs(metaRes: { data?: any[] | null; error?: any } | null, pauseRes: { data?: any[] | null; error?: any } | null): ReminderInputs {
+  const empty = { metas: new Map<number, any>(), pauses: new Map<number, any>() };
+  if (!metaRes || metaRes.error) return { abort: "test_query", error: metaRes?.error ?? "no answer", pauseTableMissing: false, ...empty };
+  const missing = !!pauseRes?.error && isMissingTable(pauseRes.error, "student_fee_pause");
+  if (!pauseRes || (pauseRes.error && !missing)) return { abort: "pause_query", error: pauseRes?.error ?? "no answer", pauseTableMissing: false, ...empty };
+  return {
+    abort: null, pauseTableMissing: missing,
+    metas: new Map((metaRes.data || []).map((m: any) => [m.enrollment_id, m])),
+    pauses: new Map((missing ? [] : pauseRes.data || []).map((m: any) => [m.enrollment_id, m])),
+  };
+}
