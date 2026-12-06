@@ -632,8 +632,9 @@ export const FIXED_ERR = {
   invite: "Could not create the invite. Try again.",
   inviteMail: "The invite email could not be sent, so nothing was created. Try again in a minute.",
   resend: "Could not send a new invite. Try again.",
-  resendMail: "The invite email could not be sent. Try again in a minute.",
-  resendWait: "Please wait a few minutes before sending another invite to this person.",
+  resendMail: "The invite email could not be sent, and the earlier link may no longer work. Press Resend invite again in a minute to send a fresh one.",
+  resendWait: "Please wait a few minutes before sending another invite to this person. Nothing was sent, and the earlier link still works.",
+  resendLink: "A new invite link could not be created, so nothing was sent and the earlier link still works. Try again in a minute.",
   resendCheck: "Could not check this invite. Try again.",
   resendDone: "This person has already opened their invite or signed in, so there is nothing to resend. They can use Forgot your password if they need a new link.",
   load: "Could not load this. Try again.",
@@ -670,4 +671,16 @@ export function reminderInputs(metaRes: { data?: any[] | null; error?: any } | n
     metas: new Map((metaRes.data || []).map((m: any) => [m.enrollment_id, m])),
     pauses: new Map((missing ? [] : pauseRes.data || []).map((m: any) => [m.enrollment_id, m])),
   };
+}
+
+/** R6: Resend only counts when the stored invite token really changed (the old link no longer works).
+ *  before/after are one-way fingerprints from public.invite_token_fingerprint (never the token). */
+export function inviteRotated(before: unknown, after: unknown): boolean {
+  return typeof after === "string" && after.length > 0 && after !== before;
+}
+/** R6: seconds until the next invite email may go out for this account (0 = now). sentAt from staff_invite_sends. */
+export function inviteWaitSeconds(sentAt: string | null | undefined, nowMs: number, windowMs = INVITE_RESEND_MS): number {
+  if (!sentAt) return 0;
+  const t = Date.parse(String(sentAt)); if (isNaN(t)) return 0;
+  return Math.max(0, Math.ceil((t + windowMs - nowMs) / 1000));
 }

@@ -139,10 +139,21 @@ var TABS=[['db','Dashboard','dashboard'],['en','Students','students'],['bt','Bat
 async function loadCourses(){try{var c=JSON.parse(sessionStorage.getItem('dfa-adm-courses')||'null');if(c&&Date.now()-c.at<10*60e3&&Array.isArray(c.list)&&c.list.length){COURSES=c.list;sb.from('courses').select('*').order('duration_days').then(function(r){if(r.data&&r.data.length){COURSES=sortCourses(r.data);try{sessionStorage.setItem('dfa-adm-courses',JSON.stringify({at:Date.now(),list:COURSES}))}catch(e){}}});return}}catch(e){}
  COURSES=sortCourses((await sb.from('courses').select('*').order('duration_days')).data||[]);try{sessionStorage.setItem('dfa-adm-courses',JSON.stringify({at:Date.now(),list:COURSES}))}catch(e){}}
 function openTab(t){var b=app.querySelector('.adm-tabs [data-t="'+t+'"]');if(b)b.click()}
-async function init(){var p=await DFA.profile();
+/* R6: permission changes apply without a reload: re-check on focus / when the tab becomes visible and every 3 minutes (staff only) */
+var PSIG=null,PWATCH=false,PLAST=0,PBUSY=false;
+function permSig(role,pm){if(role!=='staff')return String(role||'');var o=pm||{};return 'staff|'+Object.keys(o).filter(function(k){return typeof o[k]==='boolean'}).sort().map(function(k){return k+(o[k]?1:0)}).join(',')}
+async function permCheck(force){if(PBUSY||PSIG===null)return;if(!force&&Date.now()-PLAST<20e3)return;PLAST=Date.now();PBUSY=true;
+ try{var p=await DFA.profile();if(!p)return;var pm=null;if(p.role==='staff'){var r=await sb.from('staff_permissions').select('*').eq('user_id',p.id).maybeSingle();if(r.error)return;pm=r.data||{disabled:false}}
+  if(permSig(p.role,pm)!==PSIG){toast('An admin changed your access. Updating this page…');await init()}}catch(e){}finally{PBUSY=false}}
+function permWatch(){if(PWATCH)return;PWATCH=true;window.addEventListener('focus',function(){permCheck()});document.addEventListener('visibilitychange',function(){if(!document.hidden)permCheck()});setInterval(function(){permCheck(true)},3*60e3)}
+/* R6b: listeners on window/document are registered once per key; a re-init replaces the old one instead of adding another */
+function on1(k,el,type,fn){var R=window.__admL||(window.__admL={});if(R[k])R[k][0].removeEventListener(R[k][1],R[k][2]);R[k]=[el,type,fn];el.addEventListener(type,fn)}
+/* R6b: a re-init (e.g. a permission change) first closes every open dialog, so nothing (amounts, contacts) stays on screen from the old access */
+function closeDialogs(){document.querySelectorAll('dialog.adm-dlg').forEach(function(o){try{o.close()}catch(e){}o.remove()})}
+async function init(){closeDialogs();var p=await DFA.profile();
  if(!p||(p.role!=='admin'&&p.role!=='staff')){app.innerHTML='<div class="ac-card"><h2>Not available</h2><p>This page is for site staff only. <a href="account.html">Go to your account</a>.</p></div>';return}
- ROLE=p.role;var PERMS=null;
- if(ROLE==='staff'){var sp=await sb.from('staff_permissions').select('*').eq('user_id',p.id).maybeSingle();PERMS=sp.data||{disabled:false};MONEY=!PERMS.disabled&&!!(PERMS.record_payments||PERMS.discounts_refunds);
+ ROLE=p.role;MONEY=true;var PERMS=null;
+ if(ROLE==='staff'){var sp=await sb.from('staff_permissions').select('*').eq('user_id',p.id).maybeSingle();PERMS=sp.data||{disabled:false};MONEY=!PERMS.disabled&&!!(PERMS.record_payments||PERMS.discounts_refunds);PSIG=permSig(ROLE,PERMS);permWatch();
   if(PERMS.disabled){app.innerHTML='<div class="ac-card"><h2>Staff access is off</h2><p>An admin has switched off your staff access. If you think this is a mistake, please ask an admin. <a href="account.html">Go to your account</a>.</p></div>';return}}
  await loadCourses();
  if(window.ADMPRO)PRO=window.ADMPRO({sb:sb,E:E,T:T,lab:lab,dlg:dlg,toast:toast,pk:pk,d:d,today:today,H:H,P:P,role:ROLE,perms:PERMS,me:p.id,courses:function(){return COURSES},copts:copts,mopts:mopts,waDigits:waDigits,
@@ -162,11 +173,11 @@ async function init(){var p=await DFA.profile();
  var NAME={};tabs.forEach(function(t){NAME[t[0]]=t[2]});var sel=app.querySelector('.adm-tabsel');
  app.querySelectorAll('.adm-tabs [data-t]').forEach(function(b){b.onclick=function(){app.querySelectorAll('.adm-tabs [data-t]').forEach(function(x){x.setAttribute('aria-selected',x===b)});sel.value=b.dataset.t;try{var tb2=b.parentNode,l=b.offsetLeft-tb2.offsetLeft;if(l<tb2.scrollLeft||l+b.offsetWidth>tb2.scrollLeft+tb2.clientWidth)tb2.scrollLeft=l-24}catch(e){}RUN[b.dataset.t]();try{history.replaceState(null,'','#'+NAME[b.dataset.t])}catch(e){}}});
  sel.onchange=function(){openTab(sel.value)};
- var tb=app.querySelector('.adm-tabs');function tf(){var r=tb.scrollLeft+tb.clientWidth<tb.scrollWidth-2;tb.classList.toggle('fade-r',r);tb.classList.toggle('fade-l',tb.scrollLeft>2)}tb.addEventListener('scroll',tf,{passive:true});addEventListener('resize',tf);tf();
+ var tb=app.querySelector('.adm-tabs');function tf(){var r=tb.scrollLeft+tb.clientWidth<tb.scrollWidth-2;tb.classList.toggle('fade-r',r);tb.classList.toggle('fade-l',tb.scrollLeft>2)}tb.addEventListener('scroll',tf,{passive:true});on1('resize',window,'resize',tf);tf();
  function fromHash(){var h=location.hash.slice(1);for(var k in NAME)if(NAME[k]===h)return k;return null}
  openTab(fromHash()||(PRO?'db':'en'));
- addEventListener('hashchange',function(){var t=fromHash();var b=t&&app.querySelector('.adm-tabs [data-t="'+t+'"]');if(b&&b.getAttribute('aria-selected')!=='true')b.click()});
- document.addEventListener('keydown',function(ev){if(ev.key!=='/'||ev.ctrlKey||ev.metaKey||ev.altKey)return;var a=document.activeElement;if(a&&(/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)||a.isContentEditable)||document.querySelector('dialog[open]'))return;ev.preventDefault();var q=document.getElementById('enq');if(q){q.focus();q.select()}else{openTab('en');setTimeout(function(){var q2=document.getElementById('enq');if(q2)q2.focus()},600)}});
+ on1('hash',window,'hashchange',function(){var t=fromHash();var b=t&&app.querySelector('.adm-tabs [data-t="'+t+'"]');if(b&&b.getAttribute('aria-selected')!=='true')b.click()});
+ on1('slash',document,'keydown',function(ev){if(ev.key!=='/'||ev.ctrlKey||ev.metaKey||ev.altKey)return;var a=document.activeElement;if(a&&(/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)||a.isContentEditable)||document.querySelector('dialog[open]'))return;ev.preventDefault();var q=document.getElementById('enq');if(q){q.focus();q.select()}else{openTab('en');setTimeout(function(){var q2=document.getElementById('enq');if(q2)q2.focus()},600)}});
  if(PRO)PRO.counts()}
 function qf(B,inp,sel,noun){var i=B.querySelector(inp),c=B.querySelector('[data-cnt]');if(!i)return;var em=document.createElement('p');em.className='adm-mut adm-empty';em.hidden=true;em.textContent='No matching '+noun;var all=B.querySelectorAll(sel);var host=all.length?all[0].closest('.adm-cards,.adm-scroll'):null;if(host)host.parentNode.insertBefore(em,host.nextSibling);
  i.oninput=function(){var q=i.value.trim().toLowerCase(),n=0;all.forEach(function(el){var h=!!q&&el.dataset.q.indexOf(q)<0;el.hidden=h;if(!h)n++});if(c)c.textContent=q?n+' of '+all.length+' '+c.dataset.cnt:c.dataset.t;em.hidden=!(q&&all.length&&!n)}}
@@ -245,11 +256,13 @@ function planDlg(x,pays){var fee=Number(x.fee_total)||0,cur=Array.isArray(x.inst
 var ENRSEQ=0;
 /* QA2: one card = one function, so a single card can be redrawn in place (refreshOne) after tags, batch, certificate or TEST changes. */
 function cardHtml(x,PAYS){var pend=x.status==='pending';
-  var crs=pend?'<select data-c'+T('coursePend')+' aria-label="Course">'+copts(x.course_code)+'</select>'+(x.course_label&&!x.course_code?'<span class="adm-mut adm-blk">Form: '+E(x.course_label)+'</span>':''):'<span class="adm-nw">'+E((COURSES.find(function(c){return c.code===x.course_code})||{}).name||x.course_label||'–')+'</span>';
+  /* R6b: course and start date on a pending card are part of activation (admin-only): staff see the course as text, no date picker */
+  var PA=pend&&ROLE==='admin';
+  var crs=pend&&!PA?'<span class="adm-nw">'+E((COURSES.find(function(c){return c.code===x.course_code})||{}).name||x.course_label||'–')+'</span>':pend?'<select data-c'+T('coursePend')+' aria-label="Course">'+copts(x.course_code)+'</select>'+(x.course_label&&!x.course_code?'<span class="adm-mut adm-blk">Form: '+E(x.course_label)+'</span>':''):'<span class="adm-nw">'+E((COURSES.find(function(c){return c.code===x.course_code})||{}).name||x.course_label||'–')+'</span>';
   var L=[];if(hasDocs(x)&&!pend){L.push('<a class="adm-pill" target="_blank" rel="noopener" href="doc.html?id='+x.id+'&type=admission"'+T('formPill')+'>Admission form</a>');if(MONEY)L.push(DFA.receiptPills(x.id,PAYS[x.id],'adm-pill',x.invoice_no,x.installment_plan&&x.installment_plan.length))}
   if(x.receipt_url&&/^https:\/\/drive\.google\.com\/(open\?id=|file\/d\/|uc\?(export=\w+&)?id=)[\w-]{15,}/.test(x.receipt_url))L.push('<a class="adm-pill" href="'+E(x.receipt_url)+'" target="_blank" rel="noopener"'+T('proof')+'>Payment proof</a>');
   var cert='';if(x.certificate_no){cert='<span class="adm-nw">'+E(x.certificate_no)+'</span>'+(x.certificate_revoked_at?' <b>(revoked)</b>':'')+' <a class="adm-tl" target="_blank" rel="noopener" href="verify.html?code='+encodeURIComponent(x.certificate_code||'')+'"'+T('cert')+'>Verify</a>';L.push('<a class="adm-pill" target="_blank" rel="noopener" href="doc.html?id='+x.id+'&type=cert"'+T('certPill')+'>Certificate</a>');}else if(x.certificate_hold)cert='On hold';
-  var acc=pend?'<label class="adm-mut adm-nw">Start <input type="date" data-s value="'+today()+'"'+T('startPend')+'></label>':(x.start_date?'<span class="adm-nw">'+d(x.start_date)+' → '+d(x.end_date)+'</span>':'');
+  var acc=pend&&!PA?'':pend?'<label class="adm-mut adm-nw">Start <input type="date" data-s value="'+today()+'"'+T('startPend')+'></label>':(x.start_date?'<span class="adm-nw">'+d(x.start_date)+' → '+d(x.end_date)+'</span>':'');
   var fee='',hasPlan=Array.isArray(x.installment_plan)&&x.installment_plan.length;
   if(!pend&&x.fee_total){var od=x.balance_due>0&&x.due_date&&x.due_date<today();fee='<span class="adm-nw">Paid '+pk(x.amount_paid)+' / Total '+pk(x.fee_total)+'</span>'+(x.balance_due>0?'<span class="adm-blk">Balance <b>'+pk(x.balance_due)+'</b>'+(x.due_date?' · due '+d(x.due_date):'')+'</span>':'')+' <span class="adm-fee '+(x.balance_due<=0?'ok':od?'od':'pp')+'">'+(x.balance_due<=0?'Paid in full':od?'Overdue':'Partially paid')+'</span>'+(hasPlan?schedHtml(x,livePays(PAYS[x.id])):'')}
   if(pend)fee='<label class="adm-mut adm-nw">'+lab('plan','Plan')+' <select data-plan'+T('plan')+'><option value="full">Full payment</option><option value="two">2 installments</option><option value="custom">Custom plan (2 to 5 installments)</option></select></label> <label class="adm-mut adm-nw" data-faw hidden>First payment PKR <input type="number" min="1" step="1" data-fa style="width:110px"'+T('first')+'></label><div data-pw hidden></div><label class="adm-mut adm-nw">'+lab('method','Paid by')+' <select data-pm'+T('method')+'>'+mopts()+'</select></label>'+(PRO?' <label class="adm-mut adm-nw">Transaction ID <input data-ref maxlength="80" autocomplete="off" style="width:150px" placeholder="optional"'+T('ref')+'></label>':'');
@@ -274,7 +287,7 @@ function cardHtml(x,PAYS){var pend=x.status==='pending';
   var foot=x.status==='active'?'<footer class="adm-cf">'+bt('rev','Revoke','revoke','outline danger')+'</footer>':'';
   return '<article class="adm-card" data-id="'+x.id+'" data-stid="'+E(x.student_id||'')+'" data-seq="'+ENRSEQ+'" data-q=""'+E([x.full_name,x.email,x.phone,x.student_id,x.batch_code,x.invoice_no,x.certificate_no].join(' ').toLowerCase())+'">'+head+'<div class="adm-secs">'+
    sec('Student','secStudent',who,bt('info','Edit student details','info','outline'))+
-   (!MONEY&&!pend?'':sec(pend?'Payment':'Fees and payments',pend?'plan':'fee',feeBody,feeBtns,'adm-sec-fee'))+
+   ((!MONEY&&!pend)||(pend&&ROLE!=='admin')?'':sec(pend?'Payment':'Fees and payments',pend?'plan':'fee',feeBody,feeBtns,'adm-sec-fee'))+
    (pend&&!L.length?'':sec('Documents','docs',docBody,docBtns))+
    (pend?'':sec('Certificate','cert',row('Number',cert,'cert'),certBtns))+'</div>'+foot+'</article>'}
 function wireCards(B,rows,PAYS,filter){B.querySelectorAll('[data-plan]').forEach(function(p){var card=p.closest('.adm-card'),dd=p.closest('dd'),pw=dd.querySelector('[data-pw]'),cs=card.querySelector('[data-c]'),ss=card.querySelector('[data-s]'),ed=null;
@@ -366,7 +379,7 @@ async function enr(filter,keepFocus){if(typeof filter==='string'&&filter)ST.filt
  if(seq!==ENRSEQ)return;
  var FILTERS=['all','pending','active','fee pending','overdue','expired','revoked','test'];if(FILTERS.indexOf(filter)<0)FILTERS.push(filter);
  var h=PRO?(await barP)+'<select id="enf" hidden aria-hidden="true" tabindex="-1" title="Current filter (internal)">'+FILTERS.map(function(s){return '<option'+(s===filter?' selected':'')+'>'+s+'</option>'}).join('')+'</select>'
-  :'<div class="adm-bar"><label>'+lab('show','Show')+' <select id="enf"'+T('show')+'>'+['all','pending','active','fee pending','expired','revoked'].map(function(s){return '<option'+(s===filter?' selected':'')+'>'+s+'</option>'}).join('')+'</select></label><input type="search" id="enq" class="adm-q" placeholder="Search name, email, ID, batch, invoice" aria-label="Search students"'+T('search')+'><span data-cnt="found" data-t="'+r.data.length+' found">'+r.data.length+' found</span><button type="button" class="btn outline sm" id="enadd"'+T('add')+'>Add student</button></div><div id="enform"></div>';
+  :'<div class="adm-bar"><label>'+lab('show','Show')+' <select id="enf"'+T('show')+'>'+['all','pending','active','fee pending','expired','revoked'].map(function(s){return '<option'+(s===filter?' selected':'')+'>'+s+'</option>'}).join('')+'</select></label><input type="search" id="enq" class="adm-q" placeholder="Search name, email, ID, batch'+(MONEY?', invoice':'')+'" aria-label="Search students"'+T('search')+'><span data-cnt="found" data-t="'+r.data.length+' found">'+r.data.length+' found</span><button type="button" class="btn outline sm" id="enadd"'+T('add')+'>Add student</button></div><div id="enform"></div>';
  if(seq!==ENRSEQ)return;
  h+=r.data.length?'<div class="adm-cards">'+r.data.map(function(x){return cardHtml(x,PAYS)}).join('')+'</div>':'<p class="adm-mut adm-empty0">'+(ST.q?'No student matches “'+E(ST.q)+'”. Check the spelling or clear the search.':'Nothing here.')+'</p>';
   if(PRO&&total>ST.size)h+=PRO.pager(ST,total,Math.max(1,Math.ceil(total/ST.size)),'bottom');

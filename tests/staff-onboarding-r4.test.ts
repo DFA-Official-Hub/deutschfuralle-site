@@ -172,14 +172,16 @@ Deno.test("R4 invite window and link", () => {
 });
 
 const PENDING = "00000000-0000-0000-0000-0000000000cc";
-type ResendOpts = { user?: any; pending?: boolean; claim?: number; claimErr?: any; pendErr?: any; gen?: any; profile?: any };
+type ResendOpts = { user?: any; pending?: boolean; claim?: number; claimErr?: any; pendErr?: any; gen?: any; profile?: any; rotate?: boolean; fpErr?: any };
 function resendDb(over: ResendOpts = {}) {
   const user = over.user !== undefined ? over.user : { id: PENDING, email: "Sara.Khan@Example.com", invited_at: "2026-12-06T10:00:00Z", email_confirmed_at: null };
   const gen = over.gen !== undefined ? over.gen : { data: { properties: { hashed_token: TOKEN } }, error: null };
+  let gens = 0; // R6: the stored token fingerprint changes once generateLink has run (unless over.rotate === false)
   return fakeDb((c) => {
     if (c.table === "profiles" && c.op === "select") return { data: over.profile ?? { full_name: "Sara Khan", username: "sara" } };
     return answerOk(c);
-  }, { getUserById: () => ({ data: { user } }), generateLink: () => gen, deleteUser: () => ({ error: null }) }, {
+  }, { getUserById: () => ({ data: { user } }), generateLink: () => { gens++; return gen; }, deleteUser: () => ({ error: null }) }, {
+    invite_token_fingerprint: () => over.fpErr ? { data: null, error: over.fpErr } : { data: over.rotate === false || !gens ? "fp-old" : "fp-new-" + gens, error: null },
     invite_is_pending: () => over.pendErr ? { data: null, error: over.pendErr } : { data: over.pending !== false, error: null },
     invite_send_claim: () => over.claimErr ? { data: null, error: over.claimErr } : { data: over.claim ?? 0, error: null },
   });
@@ -209,7 +211,7 @@ Deno.test("R4 resend: eligibility is asked of the database (staff + never signed
   const db = resendDb(); const r = await resend(db); assertEquals(r!.status, 200);
   assertEquals(db.rpcCalls[0], { fn: "invite_is_pending", args: { p_user: PENDING } });
   assertEquals(db.rpcCalls[1], { fn: "invite_send_claim", args: { p_user: PENDING, p_window_seconds: 300 } });
-  assertEquals(db.order.filter((x) => /rpc:|generateLink/.test(x)), ["rpc:invite_is_pending", "rpc:invite_send_claim", "auth:generateLink"], "check, then claim, then the link");
+  assertEquals(db.order.filter((x) => /rpc:|generateLink/.test(x)), ["rpc:invite_is_pending", "rpc:invite_send_claim", "rpc:invite_token_fingerprint", "auth:generateLink", "rpc:invite_token_fingerprint"], "check, then claim, then fingerprint / link / fingerprint (R6)");
   // a login that opened the link / signed in / has a password / is not staff: the database says no
   mails.length = 0;
   const d2 = resendDb({ pending: false }); const r2 = await resend(d2); const b2 = await r2!.json();
@@ -245,13 +247,13 @@ Deno.test("R4 resend: already set a password, missing account, or a failed / sil
   { const r = await resend(resendDb({ user: null })); assertEquals(r!.status, 404); }
   { const r = await handlePro(resendDb(), { action: "pro_staff_invite_resend" }, admin, "admin", ctx); const b = await r!.json(); assertEquals([r!.status, b.error], [400, "Pick the account."]); }
   { setInviteMailer(async () => "error"); const { out: r, raw } = await withLog(() => resend(resendDb())); const b = await r!.json(); assertEquals([r!.status, b.error], [502, FIXED_ERR.resendMail]); assertFalse(raw.includes(TOKEN)); assertFalse((r as any) && JSON.stringify(b).includes(TOKEN)); setInviteMailer(goodMailer); }
-  { const { out: r, logs } = await withLog(() => resend(resendDb({ gen: { data: null, error: { message: "Database error generating link: " + RAW } } }))); const b = await r!.json(); assertEquals([r!.status, b.error], [500, FIXED_ERR.resend]); noSql(b.error); assertMatch(logs[0].message, /Database error generating link/); }
+  { const { out: r, logs } = await withLog(() => resend(resendDb({ gen: { data: null, error: { message: "Database error generating link: " + RAW } } }))); const b = await r!.json(); assertEquals([r!.status, b.error], [500, FIXED_ERR.resendLink]); noSql(b.error); assertMatch(logs[0].message, /Database error generating link/); }
 });
-Deno.test("R4 resend: one email per 5 minutes per account, decided by one atomic database claim (429 with the seconds left; no link, no mail, no activity row)", async () => {
+Deno.test("R4 resend: one email per 5 minutes per account, decided by one atomic database claim (429 with the seconds left; no link, no mail; R6: one 'refused' activity row)", async () => {
   mails.length = 0; setInviteMailer(goodMailer);
   const db = resendDb({ claim: 137 });
   const r = await resend(db); const b = await r!.json(); assertEquals([r!.status, b.error, b.retry_after], [429, FIXED_ERR.resendWait, 137]);
-  assertEquals(mails.length, 0); assertEquals(acts(db).length, 0); assertFalse(db.authCalls.some((c) => c.fn === "generateLink"), "no new token is minted for a refused call");
+  assertEquals(mails.length, 0); assertEquals(acts(db).map((a) => a.action), ["staff_invite_resend_refused"]); assertEquals(b.code, "wait"); assertFalse(db.authCalls.some((c) => c.fn === "generateLink"), "no new token is minted for a refused call");
   assertFalse(db.rpcCalls.some((c) => c.fn === "invite_send_release"), "a refused call must not release somebody else's claim");
   // a claim that errors is a fixed 500 and sends nothing
   const d2 = resendDb({ claimErr: { message: "permission denied for function " + RAW } });
@@ -344,4 +346,65 @@ Deno.test("R4 no pro.ts action passes a raw database message to the browser", ()
     bad.push(line.trim());
   }
   assertEquals(bad, [], bad.join("\n"));
+});
+
+// ---- QA round 6 (live staff QA, Dec 6 21:59–22:08 PKT) ------------------------------------------------------------------
+Deno.test("R6-1: Resend proves the old link is replaced (token fingerprint changes) or sends nothing", async () => {
+  mails.length = 0; setInviteMailer(goodMailer);
+  { const db = resendDb(); const r = await resend(db); const b = await r!.json();
+    assertEquals([r!.status, b.ok, b.previous_invite_replaced], [200, true, true]); assert(typeof b.sent_at === "string"); assertEquals(mails.length, 1);
+    assertMatch(acts(db)[0].summary, /the earlier link no longer works/); }
+  // generateLink "worked" but the stored token did not change: the old link would still open -> nothing is sent
+  mails.length = 0;
+  { const db = resendDb({ rotate: false }); const { out: r, logs } = await withLog(() => resend(db)); const b = await r!.json();
+    assertEquals([r!.status, b.error, b.code], [500, FIXED_ERR.resendLink, "resend_failed"]); assertEquals(mails.length, 0);
+    assertEquals(db.rpcCalls.filter((c) => c.fn === "invite_send_release").length, 1, "claim given back");
+    assertEquals(acts(db).map((a) => a.action), ["staff_invite_resend_failed"]); assertMatch(acts(db)[0].summary, /earlier link still works/);
+    assertMatch(JSON.stringify(logs), /invite token unchanged/); assertFalse(JSON.stringify(logs).includes(TOKEN)); }
+  // the fingerprint read itself fails: nothing is minted or sent
+  { const db = resendDb({ fpErr: { message: "permission denied" } }); const { out: r } = await withLog(() => resend(db));
+    assertEquals([r!.status, (await r!.json()).error], [500, FIXED_ERR.resendCheck]); assertFalse(db.authCalls.some((c) => c.fn === "generateLink")); assertEquals(mails.length, 0); }
+  assertMatch(src("supabase/migrations/20261206120000_invite_resend_hardening.sql"), /grant execute on function public\.invite_token_fingerprint\(uuid\) to service_role;/);
+});
+Deno.test("R6-1: every send path uses the same 5-minute claim; a refused resend is logged and says the earlier link still works", async () => {
+  mails.length = 0; setInviteMailer(goodMailer);
+  const pro = src("supabase/functions/admission/pro.ts");
+  // the only two places that mint an invite link + mail it both call invite_send_claim
+  assertEquals((pro.match(/generateLink\(\{ type: "invite"/g) || []).length, 2);
+  assertEquals((pro.match(/db\.rpc\("invite_send_claim"/g) || []).length, 2);
+  assertEquals((pro.match(/INVITE_MAILER\(/g) || []).length, 2);
+  const db = resendDb({ claim: 120 }); const r = await resend(db); const b = await r!.json();
+  assertEquals([r!.status, b.retry_after, b.code], [429, 120, "wait"]); assertMatch(b.error, /earlier link still works/);
+  assertEquals(acts(db)[0].action, "staff_invite_resend_refused"); assertEquals(acts(db)[0].details.retry_after, 120);
+  // first invite: a failing claim is logged (not silently ignored), the invite itself still goes out
+  const d2 = fakeDb(answerOk, okAuth(), { invite_send_claim: () => ({ data: null, error: { message: "claim down" } }) });
+  const { out: r2, logs } = await withLog(() => invite(d2)); assertEquals(r2!.status, 200); assertMatch(JSON.stringify(logs), /claim down/);
+});
+Deno.test("R6-2: 'sent' only when the provider accepted it; off / error / anything else is the fixed failure text", async () => {
+  for (const res of ["off", "error", "skipped", ""]) {
+    mails.length = 0; setInviteMailer(async () => res as any);
+    const db = resendDb(); const { out: r } = await withLog(() => resend(db)); const b = await r!.json();
+    assertEquals([r!.status, b.error], [502, FIXED_ERR.resendMail], res); assertFalse(b.ok === true);
+    // the token was already rotated, so the text must not promise the earlier link still works
+    assertMatch(b.error, /earlier link may no longer work\. Press Resend invite again/); assertFalse(/still works/.test(b.error));
+    assertEquals(db.rpcCalls.filter((c) => c.fn === "invite_send_release").length, 1, "claim given back so they can retry now");
+    assertEquals(acts(db).map((a) => a.action), ["staff_invite_resend_failed"]); assertMatch(acts(db)[0].summary, /may no longer work/);
+  }
+  setInviteMailer(async () => { throw new Error("Resend 422: invalid"); });
+  { const db = resendDb(); const { out: r } = await withLog(() => resend(db)); assertEquals(r!.status, 502); }
+  setInviteMailer(goodMailer);
+  // index.ts: send() returns "sent" only after Resend answered 2xx
+  const idx = src("supabase/functions/admission/index.ts");
+  assertMatch(idx, /if \(!res\.ok\) \{[\s\S]{0,200}throw new Error\(`Resend \$\{res\.status\}/);
+});
+Deno.test("R6-1: Accounts rows show when the last invite went out and how long until Resend is allowed", async () => {
+  const U1 = "00000000-0000-0000-0000-0000000000d1";
+  const sentAt = new Date(Date.now() - 60_000).toISOString();
+  const db = fakeDb((c) => {
+    if (c.table === "profiles") return { data: [{ id: U1, username: "a", role: "staff", created_at: "x" }] };
+    if (c.table === "staff_invite_sends") return { data: [{ user_id: U1, sent_at: sentAt }] };
+    return { data: [], error: null };
+  }, { listUsers: () => ({ data: { users: [{ id: U1, email: "a@e.co" }] } }) }, { invite_pending_ids: () => ({ data: [U1], error: null }) });
+  const b = await (await handlePro(db, { action: "pro_accounts" }, admin, "admin", ctx))!.json();
+  assertEquals(b.rows[0].invite_sent_at, sentAt); assert(b.rows[0].resend_in > 230 && b.rows[0].resend_in <= 240, String(b.rows[0].resend_in));
 });

@@ -43,7 +43,7 @@ assert.ok(/@media \(max-width:700px\)\{\.adm-tabs\{display:none!important\}/.tes
 
 // 4. run the module with small stubs and test its pure helpers
 const H = { tabs: {} };
-const doc = { addEventListener() {}, querySelectorAll() { return []; }, getElementById() { return null; } };
+const doc = { addEventListener() {}, removeEventListener() {}, querySelectorAll() { return []; }, getElementById() { return null; } };
 const ctx = { window: {}, document: doc, console, localStorage: { getItem: () => null, setItem() {} }, DFA: { invoke: async () => ({ data: { ok: true } }) }, Promise, Date, Math, JSON, String, Number, Object, Array, encodeURIComponent, setTimeout, clearTimeout };
 vm.runInNewContext(pro, ctx);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
