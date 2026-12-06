@@ -521,3 +521,52 @@ export function batchLabel(row: { summary?: string; details?: any }, codes: Map<
   const n = ["present", "late", "absent", "excused"].reduce((t, k) => t + (Number(d[k]) || 0), 0);
   return { code, n, text: `Batch: ${code || "(deleted)"} (${n} ${n === 1 ? "student" : "students"})` };
 }
+
+/* ---- R4: staff invite email (our own mailer, our own link) and fixed user-facing errors ---- */
+/** The public contact address is the only address written in the invite body. Reply-To follows the student mailer (admission@mail.deutschfuralle.com on the Resend path; see FREEMAIL_FORGED_REPLYTO). */
+export const INVITE_CONTACT = "contact.deutschfuralle@gmail.com";
+/** At most one invite email per account in this window (first send or resend). Enforced in the database (public.invite_send_claim), atomically. */
+export const INVITE_RESEND_MS = 5 * 60 * 1000;
+/** The link opens our own account page. The page cleans the address bar, then exchanges the token (verifyOtp), so it works in any browser (no PKCE verifier) and a mail scanner that only fetches the page cannot use the token up. */
+export function inviteLink(site: string, tokenHash: string): string {
+  return `${site}/account.html?mode=invite&token_hash=${encodeURIComponent(tokenHash)}&type=invite`;
+}
+export function staffInviteMail(name: string, link: string, site = "https://www.deutschfuralle.com", opts: { again?: boolean } = {}): { subject: string; text: string } {
+  const first = String(name || "").replace(/[\r\n<>]/g, " ").trim().split(/\s+/)[0] || "there";
+  if (opts.again) {
+    return {
+      subject: "A new link for your Deutsch Für Alle staff login",
+      text: `Hi ${first},\n\nHere's a new link to choose your password for the Deutsch Für Alle admin portal:\n\n${link}\n\nThis replaces the previous link, which will no longer work. The link is just for you, so please don't forward it. Once your password is saved you'll go straight to the portal. The first time you sign in on a new device, we email you a short code to check it's really you.\n\nIf you weren't expecting this email, you can ignore it. Nothing happens unless the link is opened.\n\nQuestions? Write to ${INVITE_CONTACT}.\n\nKind regards,\nDeutsch Für Alle\n${site}`,
+    };
+  }
+  return {
+    subject: "Your Deutsch Für Alle staff login is ready",
+    text: `Hi ${first},\n\nWe've set you up with a staff login for the Deutsch Für Alle admin portal. To start, choose your own password here:\n\n${link}\n\nThe link is just for you, so please don't forward it. Once your password is saved you'll go straight to the portal. The first time you sign in on a new device, we email you a short code to check it's really you.\n\nWhat you can see and do in the portal is set by our team and can be changed at any time, so just ask if something looks missing.\n\nIf you weren't expecting this email, you can ignore it. Nothing happens unless the link is opened.\n\nQuestions? Write to ${INVITE_CONTACT}.\n\nKind regards,\nDeutsch Für Alle\n${site}`,
+  };
+}
+/** One plain message per failure (the raw database text is logged on the server only). */
+export const FIXED_ERR = {
+  role: "Could not change the role. Try again.",
+  del: "Could not delete the login. Try again.",
+  perms: "Could not save the permissions. Try again.",
+  disable: "Could not save. Try again.",
+  mark: "Could not save. Try again.",
+  invite: "Could not create the invite. Try again.",
+  inviteMail: "The invite email could not be sent, so nothing was created. Try again in a minute.",
+  resend: "Could not send a new invite. Try again.",
+  resendMail: "The invite email could not be sent. Try again in a minute.",
+  resendWait: "Please wait a few minutes before sending another invite to this person.",
+  resendCheck: "Could not check this invite. Try again.",
+  resendDone: "This person has already opened their invite or signed in, so there is nothing to resend. They can use Forgot your password if they need a new link.",
+  load: "Could not load this. Try again.",
+  add: "Could not add the student. Try again.",
+  batch: "Could not assign the batch. Try again.",
+  remind: "Could not save the reminder schedule. Try again.",
+  pay: "Could not save the payment. Try again.",
+  proof: "Could not prepare the upload. Try again.",
+  proofUrl: "Could not open the payment slip. Try again.",
+  slip: "The slip was not saved. Try again.",
+  remove: "Could not remove the registration. Try again.",
+  delTest: "Could not delete the TEST records. Try again.",
+  revoke: "Could not save. Reload and try again.",
+} as const;

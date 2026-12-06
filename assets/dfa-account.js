@@ -26,6 +26,7 @@ signup:function(){return tabs('signup')+'<h2>Create your account</h2><p class="a
  '<label class="ac-check"><input type="checkbox" name="rem"'+(DFA.remember()?' checked':'')+'> Keep me logged in</label><div class="ts-box"></div><button class="btn ac-full">Create account</button><p class="ac-fine">By signing up you agree to our <a href="privacy.html">Privacy Policy</a>.</p></form><p class="ac-msg" role="status"></p>'},
 forgot:function(){return '<h2>Reset your password</h2><p class="ac-lead">Enter the email you signed up with and we will send you a reset link.</p><form data-f="forgot"><label>Email<input type="email" name="email" autocomplete="email" required></label><div class="ts-box"></div><button class="btn ac-full">Send reset link</button></form><p class="ac-msg" role="status"></p><p class="ac-links"><button type="button" class="ac-link" data-go="login">Back to log in</button></p>'},
 reset:function(){return '<h2>Choose a new password</h2><form data-f="reset"><label>New password<input type="password" name="pw" minlength="10" autocomplete="new-password" required data-strength><small data-pwh>At least 10 characters, with capital and small letters and a number.</small></label><label>Repeat new password<input type="password" name="pw2" minlength="10" autocomplete="new-password" required></label><button class="btn ac-full">Save new password</button></form><p class="ac-msg" role="status"></p>'},
+invite:function(){return '<h2>Set your password</h2><p class="ac-lead">'+(INVITE_NAME?'Welcome, '+E(INVITE_NAME)+'. ':'Welcome. ')+'Choose a password to finish setting up your Deutsch Für Alle staff login.</p><form data-f="invite"><label>New password<input type="password" name="pw" minlength="10" autocomplete="new-password" required data-strength><small data-pwh>At least 10 characters, with capital and small letters and a number.</small></label><label>Repeat password<input type="password" name="pw2" minlength="10" autocomplete="new-password" required></label><button class="btn ac-full">Save password and continue</button></form><p class="ac-msg" role="status"></p>'},
 profile:function(p){return course(p)+(p.role==='admin'?'<div class="ac-admin"><h3>Admin shortcuts</h3><div class="ac-admin-grid">'+[['admin.html','Admin panel'],['admin.html#students','Students'],['admin.html#reviews','Reviews'],['admin.html#accounts','Accounts'],['portal.html','Student portal'],['verify.html','Verify certificate'],['courses.html','Courses'],['books.html','Books']].map(function(l,i){return '<a class="btn '+(i?'outline ':'')+'sm" href="'+l[0]+'">'+l[1]+'</a>'}).join('')+'</div></div>':'')+'<h2>Hello, '+E(p.full_name||p.username||'there')+'</h2><p class="ac-lead">Signed in as <b>'+E(p.email)+'</b>'+(p.role==='admin'?' · admin':'')+'</p>'+
  '<form data-f="profile"><label>Username<input name="username" value="'+E(p.username)+'" required minlength="3" maxlength="30" pattern="[A-Za-z0-9_.\\-]{3,30}"></label><label>Full name<input name="full_name" value="'+E(p.full_name)+'" maxlength="100"></label>'+
  '<label>Country<select name="country">'+copts.replace('<option>'+E(p.country)+'</option>','<option selected>'+E(p.country)+'</option>')+'</select></label><label>Phone (optional)<input type="tel" name="phone" value="'+E(p.phone)+'" maxlength="30" autocomplete="tel"><small>Only visible to you and our team.</small></label><button class="btn ac-full">Save changes</button></form><p class="ac-msg" role="status"></p><div class="ac-admin ac-sec" id="ac-sec"><h3>Sign-in &amp; security</h3><p class="adm-mut">Loading…</p></div>'+
@@ -39,7 +40,7 @@ async function show(v){var p=null;if(v==='profile'){p=await DFA.profile();if(!p)
  DFA.eyes(app);TS=null;shown=Date.now();DFA.turnstile(app.querySelector('.ts-box')).then(function(b){TS=b});
  var st=app.querySelector('[data-strength]'),ph=app.querySelector('[data-pwh]');if(st&&ph)st.oninput=function(){var e=DFA.pwCheck(st.value,(app.querySelector('[name=email]')||{}).value||(p&&p.email));ph.textContent=st.value?(e||'Strong password ✓'):'At least 10 characters, with capital and small letters and a number.';ph.className=st.value?(e?'pw-weak':'pw-ok'):''};
  if(v==='profile')loadSec()}
-var TS=null,shown=0;
+var TS=null,shown=0,INVITE_NAME='';
 function cap(){if(!DFA.FEATURES.turnstile)return {};if(!TS||!TS.token){msg('Please complete the security check above the button.');return null}return {captchaToken:TS.token}}
 async function freshCap(){if(!DFA.FEATURES.turnstile)return {};for(var i=0;i<60&&!(TS&&TS.token);i++)await new Promise(function(r){setTimeout(r,250)});return TS&&TS.token?{captchaToken:TS.token}:{}}
 function capReset(){if(TS&&TS.reset)TS.reset()}
@@ -90,10 +91,27 @@ forgot:async function(f){var b=f.querySelector('button.ac-full');var c=cap();if(
 reset:async function(f){var b=f.querySelector('button.ac-full');var s0=(await sb.auth.getSession()).data.session;var pe=DFA.pwCheck(f.pw.value,s0&&s0.user.email);if(pe)return msg(pe);if(f.pw.value!==f.pw2.value)return msg('The two passwords do not match.');busy(b,true);var r=await sb.auth.updateUser({password:f.pw.value});busy(b,false);
  if(r.error)return msg(/weak|pwned|leaked|compromised/i.test(r.error.message)?'This password has appeared in a data leak or is too weak. Please choose a different one.':/aal2|AAL2/.test(r.error.message)?'Please sign in again with your two-step code, then change your password.':/same|different from the old/i.test(r.error.message)?'Please choose a password you have not used here before.':r.error.message);
  try{sessionStorage.removeItem('dfa-ok')}catch(e){}await show('profile');msg('Your password has been changed. We have sent a confirmation email to your address.',true)},
+invite:async function(f){var b=f.querySelector('button.ac-full');var s0=(await sb.auth.getSession()).data.session;if(!s0)return msg('This invite has expired. Use Forgot your password on the log in page to get a new link.');
+ var pe=DFA.pwCheck(f.pw.value,s0.user.email);if(pe)return msg(pe);if(f.pw.value!==f.pw2.value)return msg('The two passwords do not match.');
+ busy(b,true);var r=await sb.auth.updateUser({password:f.pw.value});
+ if(r.error){busy(b,false);return msg(/weak|pwned|leaked|compromised/i.test(r.error.message)?'This password has appeared in a data leak or is too weak. Please choose a different one.':/same|different from the old/i.test(r.error.message)?'Please choose a different password.':/session|jwt|expired|not authenticated|missing/i.test(r.error.message)?'This invite has expired. Use Forgot your password on the log in page to get a new link.':'Could not save your password. Please try again.')}
+ msg('Your password is saved. Checking this device, then opening the portal…',true);b.textContent='Checking your device…';
+ var pp=DFA.profile().catch(function(){return null});var g=await gateOrGo((await sb.auth.getSession()).data.session);if(g===false){busy(b,false);return}
+ b.textContent='Opening…';await done(pp);busy(b,false)},
 profile:async function(f){var b=f.querySelector('button');busy(b,true);var s=(await sb.auth.getSession()).data.session;
  var r=await sb.from('profiles').update({username:f.username.value.trim(),full_name:f.full_name.value.trim()||null,country:f.country.value||null,phone:f.phone.value.trim()||null}).eq('id',s.user.id);busy(b,false);
  if(r.error)return msg(/duplicate|unique/i.test(r.error.message)?'That username is taken. Please pick another.':r.error.message);msg('Saved.',true)}};
 var recovering=qs.get('mode')==='reset';
 sb.auth.onAuthStateChange(function(ev){if(ev==='PASSWORD_RECOVERY'){recovering=true;show('reset')}});
-sb.auth.getSession().then(function(r){if(recovering&&r.data.session)show('reset');else show(r.data.session?'profile':(qs.get('mode')==='signup'?'signup':'login'))});
+/* Staff invite (R4): the email links to account.html?mode=invite&token_hash=…. The address bar is cleaned BEFORE the token is exchanged (verifyOtp, so it works in any browser, no PKCE verifier
+   needed); the token lives only in memory, never in history or the page URL after that. The person lands on "Set your password" instead of the log in form. */
+var INVITE_MSG='This invite link has expired or was already used. Use \u201cForgot your password?\u201d below to get a new link, or write to us.';
+async function startInvite(){var th=qs.get('token_hash');
+ if(th){try{history.replaceState(null,'',location.pathname+'?mode=invite')}catch(e){}
+  app.innerHTML='<h2>Checking your invite\u2026</h2><p class="ac-lead">One moment.</p>';var r=await sb.auth.verifyOtp({token_hash:th,type:'invite'});th=null;
+  if(r.error||!(r.data&&r.data.session)){await show('login');return msg(INVITE_MSG)}}
+ var s=(await sb.auth.getSession()).data.session;if(!s){await show('login');return msg(INVITE_MSG)}
+ INVITE_NAME=String((s.user.user_metadata||{}).full_name||'').trim().split(/\s+/)[0];show('invite')}
+if(qs.get('mode')==='invite')startInvite();
+else sb.auth.getSession().then(function(r){if(recovering&&r.data.session)show('reset');else show(r.data.session?'profile':(qs.get('mode')==='signup'?'signup':'login'))});
 })();
