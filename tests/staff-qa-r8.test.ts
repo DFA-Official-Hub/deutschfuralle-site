@@ -93,3 +93,43 @@ Deno.test("R8: pro_doc_jobs returns sanitised errors, keyed by enrollment, and h
   const empty = await (await handlePro(db, { action: "pro_doc_jobs", ids: [] }, admin, "admin", ctx))!.json();
   assertEquals(empty, { ok: true, jobs: {} });
 });
+
+Deno.test("R8c: pro_staff_perms is idempotent and returns the stored flags", async () => {
+  const teacher = applyPreset("teacher");
+  let upserts = 0;
+  const dbSame = fakeDb((c) => {
+    if (c.table === "profiles" && c.op === "select") return { data: { role: "staff", username: "sara", full_name: "Sara" } };
+    if (c.table === "staff_permissions" && c.op === "select") return { data: { user_id: "t-3", ...teacher } };
+    if (c.table === "staff_permissions" && c.op === "upsert") { upserts++; return { data: null, error: null }; }
+    return { data: null, error: null };
+  });
+  const r1 = await handlePro(dbSame, { action: "pro_staff_perms", user_id: "t-3", perms: teacher, disabled: false }, admin, "admin", ctx);
+  const b1 = await r1!.json();
+  assertEquals(r1!.status, 200);
+  assert(b1.ok);
+  assertEquals(b1.disabled, false);
+  assertEquals(b1.perms.view_students, true);
+  assertEquals(b1.perms.batches, true);
+  assertEquals(b1.perms.record_payments, false);
+  assertEquals(upserts, 0, "a matching save does not write again");
+
+  const stored = { user_id: "t-3", ...teacher };
+  const dbWrite = fakeDb((c) => {
+    if (c.table === "profiles" && c.op === "select") return { data: { role: "staff", username: "sara", full_name: "Sara" } };
+    if (c.table === "staff_permissions" && c.op === "select") {
+      const wrote = dbWrite.calls.some((x) => x.table === "staff_permissions" && x.op === "upsert");
+      return { data: wrote ? stored : { user_id: "t-3" } };
+    }
+    if (c.table === "staff_permissions" && c.op === "upsert") return { data: null, error: null };
+    return { data: null, error: null };
+  });
+  const r2 = await handlePro(dbWrite, { action: "pro_staff_perms", user_id: "t-3", perms: teacher, disabled: false }, admin, "admin", ctx);
+  const b2 = await r2!.json();
+  assertEquals(r2!.status, 200);
+  assert(b2.ok);
+  assertEquals(b2.perms.view_students, true);
+  assertEquals(b2.perms.attendance, true);
+  assertEquals(b2.disabled, false);
+  assert(dbWrite.calls.some((c) => c.table === "staff_permissions" && c.op === "upsert"), "a real change is written");
+  assert(dbWrite.calls.filter((c) => c.table === "staff_permissions" && c.op === "select").length >= 2, "the stored row is re-read after the write");
+});

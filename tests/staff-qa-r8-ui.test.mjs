@@ -11,11 +11,14 @@ assert.match(dlgSrc, /g\.addEventListener\('cancel',function\(ev\)\{if\(busy\)ev
 assert.match(dlgSrc, /if\(ev\.submitter&&ev\.submitter\.value==='cancel'\)\{if\(busy\)ev\.preventDefault\(\);return\}/);
 assert.match(dlgSrc, /if\(cancel\)\{cancel\.disabled=!!busy;cancel\.setAttribute\('aria-busy',busy\?'true':'false'\)\}g\.dataset\.saving=busy\?'1':''\}/);
 assert.match(dlgSrc, /note\('Saving…'\)/);
-assert.match(dlgSrc, /try\{r=await withTimeout\(inv\('pro_staff_perms'/);
-assert.match(dlgSrc, /finally\{busy=0;sync\(\)\}/, 'busy is always cleared, even when invoke throws or times out');
-assert.match(dlgSrc, /if\(!r\)\{note\('Checking…'\);stored=await readStoredPerms\(a\.id\)\}/, 'a throw or timeout re-reads the stored flags once');
-assert.match(dlgSrc, /if\(!out\.ok\)\{var fail=out\.server\?err\(r,'Could not save the permissions\.'\)\+' Nothing was changed\.'\:out\.msg;if\(g\.open\)note\(fail,true\);else toast\(fail\);return\}/, 'a failed save is never silent, even if the box is already gone');
+assert.match(dlgSrc, /var req=inv\('pro_staff_perms'/);
+assert.match(dlgSrc, /var first=await waitSettle\(req,PERM_SAVE_MS\)/);
+assert.match(dlgSrc, /if\(first\.timedOut\)\{note\('Checking…'\);var extra=await waitSettle\(req,PERM_SAVE_WAIT_MS\)/, 'a timeout waits a bounded extra time for the original request');
+assert.match(dlgSrc, /finally\{if\(gen===saveSeq\)\{busy=0;sync\(\)\}\}/, 'busy is always cleared, even when invoke throws or times out');
+assert.match(dlgSrc, /if\(pending\)req\.then\(function\(v\)\{lateResult\(gen,v\)\},function\(\)\{lateResult\(gen,null\)\}\)/, 'a still-pending request updates the box or a toast when it later settles');
+assert.match(dlgSrc, /out\.server\?err\(r,'Could not save the permissions\.'\)\+' Nothing was changed\.'\:out\.msg;if\(g\.open\)note\(fail,true\);else toast\(fail\)/, 'a failed save is never silent, even if the box is already gone');
 assert.match(PRO, /var PERM_SAVE_MS=25000/);
+assert.match(PRO, /var PERM_SAVE_WAIT_MS=10000/);
 assert.match(PRO, /The saved permissions do not match what you picked/, 'success still requires the stored flags to match');
 assert.match(ADM, /if\(o\.dataset&&o\.dataset\.saving==='1'\)return/, 'a permission re-init does not close a dialog that is mid-save');
 
@@ -24,33 +27,54 @@ const CSS = read('assets/dfa-admin-pro.css');
 assert.match(CSS, /#adm-app \.btn:disabled,\.adm-dlg \.btn:disabled,#adm-app button:disabled,\.adm-dlg button:disabled\{opacity:\.45;cursor:not-allowed\}/);
 assert.match(CSS, /#adm-app \.btn:disabled:hover,\.adm-dlg \.btn:disabled:hover\{transform:none;box-shadow:none\}/);
 
-// 1b) B30-1: withTimeout + truthful outcome after a throw or a 25s timeout (the server may still have saved)
-assert.equal(fn(PRO, 'withTimeout').includes('code:\'timeout\''), true);
-const withTimeout = new Function('return ' + fn(PRO, 'withTimeout'))();
-assert.equal(await withTimeout(Promise.resolve(7), 200), 7);
-await assert.rejects(() => withTimeout(Promise.reject(new Error('boom')), 200), (e) => e.message === 'boom');
+// 1b) R8c: waitSettle + truthful outcome (never "Nothing was changed" unless a definite 4xx and an unchanged re-fetch)
+const waitSettle = new Function('return ' + fn(PRO, 'waitSettle'))();
+assert.deepEqual(await waitSettle(Promise.resolve(7), 200), { value: 7 });
+const boom = await waitSettle(Promise.reject(new Error('boom')), 200);
+assert.equal(boom.error.message, 'boom');
 const late = new Promise((res) => setTimeout(() => res('late'), 80));
-await assert.rejects(() => withTimeout(late, 20), (e) => e && e.code === 'timeout');
-assert.equal(await late, 'late', 'the underlying request is not cancelled; a late save can still land');
+assert.deepEqual(await waitSettle(late, 20), { timedOut: true });
+assert.deepEqual(await waitSettle(late, 200), { value: 'late' }, 'a second wait on the same request sees a late commit');
 
 const PERM_UI = [['view_students'], ['reminders'], ['record_payments'], ['discounts_refunds']];
 const permsMatch = new Function('PERM_UI', 'return ' + fn(PRO, 'permsMatch'))(PERM_UI);
-const permsSaveOutcome = new Function('PERM_UI', 'permsMatch', 'return ' + fn(PRO, 'permsSaveOutcome'))(PERM_UI, permsMatch);
+const isDefiniteHttpError = new Function('return ' + fn(PRO, 'isDefiniteHttpError'))();
+const permsSaveOutcome = new Function('PERM_UI', 'permsMatch', 'isDefiniteHttpError', 'return ' + fn(PRO, 'permsSaveOutcome'))(PERM_UI, permsMatch, isDefiniteHttpError);
 const teacher = { view_students: true, reminders: true, record_payments: false, discounts_refunds: false };
 const allOff = { view_students: false, reminders: false, record_payments: false, discounts_refunds: false };
 const before = { perms: allOff, disabled: false };
+const CONFIRM = 'Could not confirm the save. Please reopen and check.';
+const NOTHING = 'Could not save the permissions. Nothing was changed.';
+const http400 = { data: { error: 'Permissions can only be set on a staff account.' }, error: { context: { status: 400 } } };
+const http500 = { data: { error: 'Server error (status 500). Please try again.' }, error: { context: { status: 500 } } };
+const net = { data: { error: 'Could not reach the server. Please check your connection and try again.' }, error: { name: 'FunctionsFetchError' } };
+assert.equal(isDefiniteHttpError(http400), true);
+assert.equal(isDefiniteHttpError(http500), false);
+assert.equal(isDefiniteHttpError(net), false);
+assert.equal(isDefiniteHttpError({ data: { ok: true, perms: teacher, disabled: false } }), false);
+// success
 assert.equal(permsSaveOutcome(teacher, false, before, { data: { ok: true, perms: teacher, disabled: false } }, null).ok, true);
 assert.equal(permsSaveOutcome(teacher, false, before, { data: { ok: true, perms: allOff, disabled: false } }, null).msg, 'The saved permissions do not match what you picked. Close this, reload the list and check again.');
-assert.equal(permsSaveOutcome(teacher, false, before, { data: { ok: false, error: 'no' } }, null).server, true);
-// throw / timeout, no response: late success when the stored flags now match what was picked
-const lateOk = permsSaveOutcome(teacher, false, before, null, { perms: teacher, disabled: false });
+// late commit after the re-fetch: stored flags now match what was picked → success, even if the first read was unchanged
+const lateOk = permsSaveOutcome(teacher, false, before, null, { perms: teacher, disabled: false }, { pending: false });
 assert.equal(lateOk.ok, true);
 assert.equal(lateOk.late, true);
-// stored flags still match the ones we started with
-assert.equal(permsSaveOutcome(teacher, false, before, null, { perms: allOff, disabled: false }).msg, 'Could not save the permissions. Nothing was changed.');
+// still pending after the extra wait, re-fetch still shows the starting flags — not certain
+assert.equal(permsSaveOutcome(teacher, false, before, null, { perms: allOff, disabled: false }, { pending: true }).msg, CONFIRM);
+assert.equal(permsSaveOutcome(teacher, false, before, null, { perms: allOff, disabled: false }, { pending: true }).pending, true);
+// network / throw / 5xx + unchanged re-fetch: confirm, never "Nothing was changed"
+assert.equal(permsSaveOutcome(teacher, false, before, net, { perms: allOff, disabled: false }, {}).msg, CONFIRM);
+assert.equal(permsSaveOutcome(teacher, false, before, null, { perms: allOff, disabled: false }, {}).msg, CONFIRM);
+assert.equal(permsSaveOutcome(teacher, false, before, http500, { perms: allOff, disabled: false }, {}).msg, CONFIRM);
+// definite 4xx AND unchanged re-fetch → Nothing was changed
+const denied = permsSaveOutcome(teacher, false, before, http400, { perms: allOff, disabled: false }, {});
+assert.equal(denied.server, true);
+assert.equal(denied.msg, NOTHING);
+// definite 4xx but re-fetch failed → confirm
+assert.equal(permsSaveOutcome(teacher, false, before, http400, null, {}).msg, CONFIRM);
 // could not re-read, or a third state
-assert.equal(permsSaveOutcome(teacher, false, before, null, null).msg, 'Could not confirm the save. Please reopen and check.');
-assert.equal(permsSaveOutcome(teacher, false, before, null, { perms: { view_students: true, reminders: false, record_payments: false, discounts_refunds: false }, disabled: false }).msg, 'Could not confirm the save. Please reopen and check.');
+assert.equal(permsSaveOutcome(teacher, false, before, null, null, {}).msg, CONFIRM);
+assert.equal(permsSaveOutcome(teacher, false, before, null, { perms: { view_students: true, reminders: false, record_payments: false, discounts_refunds: false }, disabled: false }, {}).msg, CONFIRM);
 
 // 2) Files row: escaped, truncated, skip a duplicate of docs_error, load via pro_doc_jobs
 const jobFn = fn(ADM, 'jobErrHtml');
@@ -74,5 +98,5 @@ assert.ok(html.includes('data-jerr="x"') && html.includes('x'.repeat(180)) && !h
 assert.equal(jobErrHtml([], 'anything'), '');
 assert.equal(jobErrHtml([{ kind: 'a', last_error: '' }], ''), '');
 
-assert.ok(HTML.includes('dfa-admin-pro.js?v=18') && HTML.includes('dfa-admin.js?v=62') && HTML.includes('dfa-admin-pro.css?v=9'), 'cache-bust bumped');
+assert.ok(HTML.includes('dfa-admin-pro.js?v=19') && HTML.includes('dfa-admin.js?v=62') && HTML.includes('dfa-admin-pro.css?v=9'), 'cache-bust bumped');
 console.log('staff-qa-r8-ui.test.mjs: OK');
