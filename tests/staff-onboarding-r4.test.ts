@@ -2,13 +2,13 @@
 // for pro_role_set / pro_account_delete / pro_staff_perms (+ pro_account_test, pro_staff_disable) with the real text logged on the server only.
 import { assert, assertEquals, assertFalse, assertMatch, assertStringIncludes } from "jsr:@std/assert@1";
 import { handlePro, setInviteMailer } from "../supabase/functions/admission/pro.ts";
-import { inviteLink, staffInviteMail, FIXED_ERR, isPendingInvite, resendWaitMs, INVITE_RESEND_MS } from "../supabase/functions/admission/prologic.ts";
+import { inviteLink, staffInviteMail, FIXED_ERR, INVITE_RESEND_MS } from "../supabase/functions/admission/prologic.ts";
 
 const src = (p: string) => Deno.readTextFileSync(new URL("../" + p, import.meta.url));
 type Call = { table: string; op: string; args: unknown[]; chain: [string, unknown[]][] };
 /** Fake service-role client. `answer` decides each table call; `auth` fakes auth.admin. */
-function fakeDb(answer: (c: Call) => any, auth: Record<string, any> = {}) {
-  const calls: Call[] = [], authCalls: { fn: string; args: unknown[] }[] = [];
+function fakeDb(answer: (c: Call) => any, auth: Record<string, any> = {}, rpcs: Record<string, (args: any) => any> = {}) {
+  const calls: Call[] = [], authCalls: { fn: string; args: unknown[] }[] = [], rpcCalls: { fn: string; args: any }[] = [], order: string[] = [];
   const builder = (table: string) => {
     const c: Call = { table, op: "", args: [], chain: [] };
     const run = () => Promise.resolve(answer(c));
@@ -22,8 +22,9 @@ function fakeDb(answer: (c: Call) => any, auth: Record<string, any> = {}) {
     } });
     return b;
   };
-  const admin = new Proxy({}, { get: (_t, fn: string) => (...args: unknown[]) => { authCalls.push({ fn, args }); return Promise.resolve(auth[fn] ? auth[fn](...args) : { data: null, error: null }); } });
-  return { calls, authCalls, from: builder, auth: { admin } };
+  const rpc = (fn: string, args: any = {}) => { rpcCalls.push({ fn, args }); order.push("rpc:" + fn); return Promise.resolve(rpcs[fn] ? rpcs[fn](args) : { data: null, error: null }); };
+  const admin = new Proxy({}, { get: (_t, fn: string) => (...args: unknown[]) => { authCalls.push({ fn, args }); order.push("auth:" + fn); return Promise.resolve(auth[fn] ? auth[fn](...args) : { data: null, error: null }); } });
+  return { calls, authCalls, rpcCalls, order, from: builder, rpc, auth: { admin } };
 }
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s });
 const ctx = { json, today: () => "2026-12-06" };
@@ -165,33 +166,23 @@ Deno.test("R4 the log line never carries a token, and the three fixed messages a
   }
 });
 
-Deno.test("R4 isPendingInvite / resendWaitMs", () => {
-  assertEquals(isPendingInvite({ invited_at: "2026-12-06T00:00:00Z" }), true);
-  assertEquals(isPendingInvite({ invited_at: "2026-12-06T00:00:00Z" }, ["code_ok"]), true, "opening the invite link (email code / session) does not consume it");
-  assertEquals(isPendingInvite({ invited_at: "2026-12-06T00:00:00Z" }, ["pw_first"]), false);
-  assertEquals(isPendingInvite({ invited_at: "2026-12-06T00:00:00Z" }, ["pw_changed"]), false);
-  assertEquals(isPendingInvite({ invited_at: "2026-12-06T00:00:00Z" }, ["login_ok"]), false);
-  assertEquals(isPendingInvite({ invited_at: null }), false);
-  assertEquals(isPendingInvite({}), false);
-  assertEquals(resendWaitMs(null, 1_000_000), 0);
-  assertEquals(resendWaitMs(1_000_000 - INVITE_RESEND_MS, 1_000_000), 0);
-  assertEquals(resendWaitMs(1_000_000 - INVITE_RESEND_MS + 1, 1_000_000), 1);
-  assertEquals(resendWaitMs(1_000_000, 1_000_000), INVITE_RESEND_MS);
+Deno.test("R4 invite window and link", () => {
   assertEquals(INVITE_RESEND_MS, 5 * 60 * 1000);
+  assertEquals(inviteLink("https://x.test", "a b"), "https://x.test/account.html?mode=invite&token_hash=a%20b&type=invite");
 });
 
 const PENDING = "00000000-0000-0000-0000-0000000000cc";
-function resendDb(over: { user?: any; kinds?: any; last?: any; gen?: any; profile?: any } = {}) {
+type ResendOpts = { user?: any; pending?: boolean; claim?: number; claimErr?: any; pendErr?: any; gen?: any; profile?: any };
+function resendDb(over: ResendOpts = {}) {
   const user = over.user !== undefined ? over.user : { id: PENDING, email: "Sara.Khan@Example.com", invited_at: "2026-12-06T10:00:00Z", email_confirmed_at: null };
-  const kinds = over.kinds !== undefined ? over.kinds : [];
-  const last = over.last !== undefined ? over.last : [];
   const gen = over.gen !== undefined ? over.gen : { data: { properties: { hashed_token: TOKEN } }, error: null };
   return fakeDb((c) => {
-    if (c.table === "login_events") return { data: kinds, error: null };
-    if (c.table === "admin_activity" && c.op === "select") return { data: last, error: null };
     if (c.table === "profiles" && c.op === "select") return { data: over.profile ?? { full_name: "Sara Khan", username: "sara" } };
     return answerOk(c);
-  }, { getUserById: () => ({ data: { user } }), generateLink: () => gen, deleteUser: () => ({ error: null }) });
+  }, { getUserById: () => ({ data: { user } }), generateLink: () => gen, deleteUser: () => ({ error: null }) }, {
+    invite_is_pending: () => over.pendErr ? { data: null, error: over.pendErr } : { data: over.pending !== false, error: null },
+    invite_send_claim: () => over.claimErr ? { data: null, error: over.claimErr } : { data: over.claim ?? 0, error: null },
+  });
 }
 const resend = (db: ReturnType<typeof fakeDb>, body: Record<string, unknown> = {}) => handlePro(db, { action: "pro_staff_invite_resend", user_id: PENDING, ...body }, admin, "admin", ctx);
 
@@ -213,46 +204,92 @@ Deno.test("R4 resend: a fresh link goes out through our mailer, is never returne
   assertEquals(acts(db)[0].details.user_id, PENDING);
   assertFalse(JSON.stringify(acts(db)).includes(TOKEN));
 });
-Deno.test("R4 resend: a confirmed-but-no-password login gets a recovery token that still lands on Set your password", async () => {
+Deno.test("R4 resend: eligibility is asked of the database (staff + never signed in + empty password), per account, before anything is sent", async () => {
   mails.length = 0; setInviteMailer(goodMailer);
-  const db = resendDb({ user: { id: PENDING, email: "sara.khan@example.com", invited_at: "2026-12-06T10:00:00Z", email_confirmed_at: "2026-12-06T10:05:00Z" } });
-  const r = await resend(db); assertEquals(r!.status, 200);
-  assertEquals((db.authCalls.find((c) => c.fn === "generateLink")!.args[0] as any).type, "recovery");
-  assertStringIncludes(mails[0].text, "type=recovery");
-  assertFalse(/type=invite/.test(mails[0].text));
+  const db = resendDb(); const r = await resend(db); assertEquals(r!.status, 200);
+  assertEquals(db.rpcCalls[0], { fn: "invite_is_pending", args: { p_user: PENDING } });
+  assertEquals(db.rpcCalls[1], { fn: "invite_send_claim", args: { p_user: PENDING, p_window_seconds: 300 } });
+  assertEquals(db.order.filter((x) => /rpc:|generateLink/.test(x)), ["rpc:invite_is_pending", "rpc:invite_send_claim", "auth:generateLink"], "check, then claim, then the link");
+  // a login that opened the link / signed in / has a password / is not staff: the database says no
+  mails.length = 0;
+  const d2 = resendDb({ pending: false }); const r2 = await resend(d2); const b2 = await r2!.json();
+  assertEquals([r2!.status, b2.error], [409, FIXED_ERR.resendDone]);
+  assertEquals(mails.length, 0); assertFalse(d2.authCalls.some((c) => c.fn === "generateLink")); assertFalse(d2.rpcCalls.some((c) => c.fn === "invite_send_claim"), "no claim for an ineligible account");
+  // never a recovery link any more
+  assertFalse(src("supabase/functions/admission/pro.ts").includes('"recovery"'));
+});
+Deno.test("R4 resend: invite state and the rate limit never come from login_events or admin_activity", () => {
+  const pro = src("supabase/functions/admission/pro.ts");
+  const seg = pro.slice(pro.indexOf('a === "pro_staff_invite_resend"'), pro.indexOf('a === "pro_staff_perms"'));
+  assertFalse(/login_events|admin_activity|\.from\("/.test(seg.replace(/\.from\("profiles"\)\.select\("full_name,username"\)/, "")), "resend reads only auth + the profile name + the two rpc helpers");
+  assertStringIncludes(seg, 'db.rpc("invite_is_pending"'); assertStringIncludes(seg, 'db.rpc("invite_send_claim"');
+  const acc = pro.slice(pro.indexOf('a === "pro_accounts"'), pro.indexOf('a === "pro_account_test"'));
+  assertFalse(/login_events/.test(acc), "pro_accounts: pending_invite is not read from login_events");
+  assertStringIncludes(acc, 'db.rpc("invite_pending_ids")');
+  const inv = pro.slice(pro.indexOf('a === "pro_staff_invite"'), pro.indexOf('a === "pro_staff_invite_resend"'));
+  assertFalse(/login_events/.test(inv), "the duplicate-invite check is not read from login_events");
+});
+Deno.test("R4 pro_accounts: pending_invite is true exactly for the ids the database lists", async () => {
+  const U1 = "00000000-0000-0000-0000-0000000000d1", U2 = "00000000-0000-0000-0000-0000000000d2";
+  const db = fakeDb((c) => {
+    if (c.table === "profiles") return { data: [{ id: U1, username: "a", role: "staff", created_at: "x" }, { id: U2, username: "b", role: "staff", created_at: "x" }] };
+    if (c.table === "login_events") throw new Error("pro_accounts must not read login_events");
+    return { data: [], error: null };
+  }, { listUsers: () => ({ data: { users: [{ id: U1, email: "a@e.co" }, { id: U2, email: "b@e.co", last_sign_in_at: "2026-12-06" }] } }) }, { invite_pending_ids: () => ({ data: [U1], error: null }) });
+  const r = await handlePro(db, { action: "pro_accounts" }, admin, "admin", ctx); const b = await r!.json();
+  assertEquals(b.rows.map((x: any) => [x.username, x.pending_invite]), [["a", true], ["b", false]]);
 });
 Deno.test("R4 resend: already set a password, missing account, or a failed / silent mail all use fixed messages and never return a link", async () => {
   setInviteMailer(goodMailer); mails.length = 0;
-  { const r = await resend(resendDb({ kinds: [{ kind: "pw_first" }] })); const b = await r!.json(); assertEquals([r!.status, b.error], [409, FIXED_ERR.resendDone]); assertEquals(mails.length, 0); }
+  { const r = await resend(resendDb({ pending: false })); const b = await r!.json(); assertEquals([r!.status, b.error], [409, FIXED_ERR.resendDone]); assertEquals(mails.length, 0); }
   { const r = await resend(resendDb({ user: null })); assertEquals(r!.status, 404); }
   { const r = await handlePro(resendDb(), { action: "pro_staff_invite_resend" }, admin, "admin", ctx); const b = await r!.json(); assertEquals([r!.status, b.error], [400, "Pick the account."]); }
   { setInviteMailer(async () => "error"); const { out: r, raw } = await withLog(() => resend(resendDb())); const b = await r!.json(); assertEquals([r!.status, b.error], [502, FIXED_ERR.resendMail]); assertFalse(raw.includes(TOKEN)); assertFalse((r as any) && JSON.stringify(b).includes(TOKEN)); setInviteMailer(goodMailer); }
   { const { out: r, logs } = await withLog(() => resend(resendDb({ gen: { data: null, error: { message: "Database error generating link: " + RAW } } }))); const b = await r!.json(); assertEquals([r!.status, b.error], [500, FIXED_ERR.resend]); noSql(b.error); assertMatch(logs[0].message, /Database error generating link/); }
 });
-Deno.test("R4 resend: one email per 5 minutes per account (429, no mail, no activity row)", async () => {
+Deno.test("R4 resend: one email per 5 minutes per account, decided by one atomic database claim (429 with the seconds left; no link, no mail, no activity row)", async () => {
   mails.length = 0; setInviteMailer(goodMailer);
-  const recent = new Date(Date.now() - 60 * 1000).toISOString();
-  const r = await resend(resendDb({ last: [{ created_at: recent }] }));
-  const b = await r!.json(); assertEquals([r!.status, b.error], [429, FIXED_ERR.resendWait]);
-  assert(b.retry_after >= 60 && b.retry_after <= 5 * 60, "retry_after is the remaining seconds: " + b.retry_after);
-  assertEquals(mails.length, 0); assertEquals(acts(resendDb({ last: [{ created_at: recent }] })).length, 0);
-  // a send older than 5 minutes is allowed
-  const old = new Date(Date.now() - INVITE_RESEND_MS - 1000).toISOString();
-  const r2 = await resend(resendDb({ last: [{ created_at: old }] }));
-  assertEquals(r2!.status, 200);
+  const db = resendDb({ claim: 137 });
+  const r = await resend(db); const b = await r!.json(); assertEquals([r!.status, b.error, b.retry_after], [429, FIXED_ERR.resendWait, 137]);
+  assertEquals(mails.length, 0); assertEquals(acts(db).length, 0); assertFalse(db.authCalls.some((c) => c.fn === "generateLink"), "no new token is minted for a refused call");
+  assertFalse(db.rpcCalls.some((c) => c.fn === "invite_send_release"), "a refused call must not release somebody else's claim");
+  // a claim that errors is a fixed 500 and sends nothing
+  const d2 = resendDb({ claimErr: { message: "permission denied for function " + RAW } });
+  const { out: r2, logs } = await withLog(() => resend(d2)); const b2 = await r2!.json();
+  assertEquals([r2!.status, b2.error], [500, FIXED_ERR.resendCheck]); noSql(b2.error); assertMatch(logs[0].message, /permission denied/); assertEquals(mails.length, 0);
+  const d3 = resendDb({ pendErr: { message: "boom" } }); const { out: r3 } = await withLog(() => resend(d3)); assertEquals((await r3!.json()).error, FIXED_ERR.resendCheck); assertEquals(mails.length, 0);
+});
+Deno.test("R4 resend: if the new link cannot be made or mailed, the claim is given back so the admin can retry", async () => {
+  setInviteMailer(async () => "error");
+  { const d = resendDb(); const { out: r } = await withLog(() => resend(d)); assertEquals(r!.status, 502); assertEquals(d.rpcCalls.filter((c) => c.fn === "invite_send_release").length, 1); assertEquals(d.rpcCalls.find((c) => c.fn === "invite_send_release")!.args, { p_user: PENDING }); }
+  setInviteMailer(goodMailer);
+  { const d = resendDb({ gen: { data: null, error: { message: "x" } } }); const { out: r } = await withLog(() => resend(d)); assertEquals(r!.status, 500); assertEquals(d.rpcCalls.filter((c) => c.fn === "invite_send_release").length, 1); }
+  { const d = resendDb(); const r = await resend(d); assertEquals(r!.status, 200); assertFalse(d.rpcCalls.some((c) => c.fn === "invite_send_release"), "a sent email keeps the claim"); }
 });
 Deno.test("R4 inviting an email that already has a pending invite points the admin to Resend; a finished login keeps the old message", async () => {
   setInviteMailer(goodMailer); mails.length = 0;
-  { const db = fakeDb((c) => c.table === "login_events" ? { data: [], error: null } : answerOk(c), { listUsers: () => ({ data: { users: [{ id: PENDING, email: "dup@example.com", invited_at: "2026-12-06T00:00:00Z" }] } }) });
+  const dupDb = (id: string, pending: boolean, extra: Record<string, unknown> = {}) => fakeDb(answerOk, { listUsers: () => ({ data: { users: [{ id, email: "dup@example.com", ...extra }] } }) }, { invite_is_pending: () => ({ data: pending, error: null }) });
+  { const db = dupDb(PENDING, true, { invited_at: "2026-12-06T00:00:00Z" });
     const r = await handlePro(db, { action: "pro_staff_invite", full_name: "Dup Person", email: "dup@example.com" }, admin, "admin", ctx);
     const b = await r!.json(); assertEquals(r!.status, 409); assertEquals(b.error, "This email already has an invite. Use Resend invite on their row in the list below.");
+    assertEquals(db.rpcCalls[0], { fn: "invite_is_pending", args: { p_user: PENDING } });
     assertFalse(db.authCalls.some((c) => c.fn === "generateLink")); assertEquals(mails.length, 0); }
-  { const db = fakeDb((c) => c.table === "login_events" ? { data: [{ kind: "login_ok" }], error: null } : answerOk(c), { listUsers: () => ({ data: { users: [{ id: "u9", email: "dup@example.com", invited_at: "2026-12-01T00:00:00Z" }] } }) });
+  { const db = dupDb("u9", false, { invited_at: "2026-12-01T00:00:00Z", last_sign_in_at: "2026-12-02T00:00:00Z" });
     const r = await handlePro(db, { action: "pro_staff_invite", full_name: "Dup Person", email: "dup@example.com" }, admin, "admin", ctx);
     const b = await r!.json(); assertEquals(r!.status, 409); assertEquals(b.error, "This email already has a login. Change their role to staff in the list below."); }
-  { const db = fakeDb(answerOk, { listUsers: () => ({ data: { users: [{ id: "u9", email: "dup@example.com" }] } }) });
+  { const db = dupDb("u9", false);
     const r = await handlePro(db, { action: "pro_staff_invite", full_name: "Dup Person", email: "dup@example.com" }, admin, "admin", ctx);
     assertEquals((await r!.json()).error, "This email already has a login. Change their role to staff in the list below."); }
+  { const db = fakeDb(answerOk, { listUsers: () => ({ data: { users: [{ id: "u9", email: "dup@example.com" }] } }) }, { invite_is_pending: () => ({ data: null, error: { message: "nope" } }) });
+    const { out: r } = await withLog(() => handlePro(db, { action: "pro_staff_invite", full_name: "Dup Person", email: "dup@example.com" }, admin, "admin", ctx));
+    assertEquals([r!.status, (await r!.json()).error], [500, FIXED_ERR.resendCheck]); assertFalse(db.authCalls.some((c) => c.fn === "generateLink")); }
+});
+Deno.test("R4 first invite starts the same 5-minute window, and still works if that bookkeeping fails", async () => {
+  mails.length = 0; setInviteMailer(goodMailer);
+  const db = fakeDb(answerOk, okAuth()); const r = await invite(db); assertEquals(r!.status, 200);
+  assertEquals(db.rpcCalls.find((c) => c.fn === "invite_send_claim")?.args, { p_user: NEWID, p_window_seconds: 300 });
+  const db2 = fakeDb(answerOk, okAuth(), { invite_send_claim: () => { throw new Error("rpc down"); } }); mails.length = 0;
+  const r2 = await invite(db2); assertEquals(r2!.status, 200); assertEquals(mails.length, 1);
 });
 Deno.test("R4 remaining pro.ts actions return fixed messages and log the raw text (add-student, reminder settings, payment update, delete test, and the others)", async () => {
   const cases: { action: string; body: Record<string, unknown>; table: string; op: string; key: keyof typeof FIXED_ERR; status?: number }[] = [

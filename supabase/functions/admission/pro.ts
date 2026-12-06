@@ -2,7 +2,7 @@
 // Every caller is already signed in, confirmed and admin/staff (index.ts checks that and allowed() before calling).
 import { cleanRef, applyDiscount, undoDiscount, planDue, parseOffsets, offsetsError, nextReminder, isPaused, proofPath, proofPathOk, PROOF_TYPES, PROOF_MAX, dashboard, staffRow, staffPay, addStudentRow, searchOr, confirmOk, sameJson, STAFF_MAIL_ERR, STAFF_ENR_COLS, STAFF_PAY_COLS, allowed, denyMessage, batchLabel, PERM_KEYS, STAFF_PRESETS, applyPreset, parsePerms, emptyPerms, type Role, type StaffPerms } from "./prologic.ts";
 import { method as payMethod, type Inst } from "./plan.ts";
-import { testConfirmOk, testConfirmWord, expectSidOk, actorLabel, activityKind, proofBytesOk, PROOF_MIN, adjustmentMail, inviteLink, staffInviteMail, FIXED_ERR, isPendingInvite, resendWaitMs } from "./prologic.ts";
+import { testConfirmOk, testConfirmWord, expectSidOk, actorLabel, activityKind, proofBytesOk, PROOF_MIN, adjustmentMail, inviteLink, staffInviteMail, FIXED_ERR, INVITE_RESEND_MS } from "./prologic.ts";
 import { SITE } from "./templates.ts";
 
 type Ctx = { json: (b: unknown, s?: number) => Response; today: () => string; pingSheets?: () => void; perms?: StaffPerms | null };
@@ -414,10 +414,11 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const staffP = new Map<string, any>(((await db.from("staff_permissions").select("*")).data || []).map((m: any) => [m.user_id, m]));
     const users = new Map<string, any>(); for (let page = 1; page <= 20; page++) { const r = await db.auth.admin.listUsers({ page, perPage: 200 }); const l = r.data?.users || []; for (const u of l) users.set(u.id, u); if (l.length < 200) break; }
     const enr = (await db.from("enrollments").select("email,status").limit(5000)).data || [];
-    const ev = prof.length ? ((await db.from("login_events").select("user_id,kind").in("kind", ["pw_first", "pw_changed", "login_ok"]).in("user_id", prof.map((p: any) => p.id))).data || []) : [];
-    const kindsBy = new Map<string, string[]>();
-    for (const e of ev) { const id = String(e.user_id); const L = kindsBy.get(id) || []; L.push(String(e.kind)); kindsBy.set(id, L); }
-    return json({ ok: true, me: uid, rows: prof.map((p: any) => { const u = users.get(p.id) || {}; const em = String(u.email || "").toLowerCase(); const sp = p.role === "staff" ? parsePerms(staffP.get(p.id)) : null; return { id: p.id, username: p.username, full_name: p.full_name, country: p.country, phone: p.phone, role: p.role, created_at: p.created_at, email: em, confirmed: !!u.email_confirmed_at, last_sign_in_at: u.last_sign_in_at || null, is_test: !!meta.get(p.id)?.is_test, enrolled: enr.filter((x: any) => x.email === em).map((x: any) => x.status), perms: sp, disabled: !!(sp && sp.disabled), pending_invite: isPendingInvite({ invited_at: u.invited_at || null }, kindsBy.get(p.id) || []) }; }) });
+    // "Invite pending" = the auth fields (staff, never signed in, no password yet), asked of the database
+    const pend = await db.rpc("invite_pending_ids");
+    if (pend.error) logErr(a, uid, null, pend.error);
+    const pending = new Set<string>(((pend.data as unknown[]) || []).map((x) => String(x)));
+    return json({ ok: true, me: uid, rows: prof.map((p: any) => { const u = users.get(p.id) || {}; const em = String(u.email || "").toLowerCase(); const sp = p.role === "staff" ? parsePerms(staffP.get(p.id)) : null; return { id: p.id, username: p.username, full_name: p.full_name, country: p.country, phone: p.phone, role: p.role, created_at: p.created_at, email: em, confirmed: !!u.email_confirmed_at, last_sign_in_at: u.last_sign_in_at || null, is_test: !!meta.get(p.id)?.is_test, enrolled: enr.filter((x: any) => x.email === em).map((x: any) => x.status), perms: sp, disabled: !!(sp && sp.disabled), pending_invite: pending.has(String(p.id)) }; }) });
   }
   if (a === "pro_account_test") {
     const target = String(body.user_id || ""); if (target === uid) return json({ error: "That's your own account." }, 400);
@@ -500,8 +501,9 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
       const r = await db.auth.admin.listUsers({ page, perPage: 200 });
       const hit = (r.data?.users || []).find((u: any) => String(u.email || "").toLowerCase() === email);
       if (hit) {
-        const kinds = (((await db.from("login_events").select("kind").eq("user_id", hit.id).in("kind", ["pw_first", "pw_changed", "login_ok"])).data) || []).map((x: any) => String(x.kind));
-        if (isPendingInvite({ invited_at: hit.invited_at }, kinds)) return json({ error: "This email already has an invite. Use Resend invite on their row in the list below." }, 409);
+        const pd = await db.rpc("invite_is_pending", { p_user: hit.id });
+        if (pd.error) { logErr(a, uid, hit.id, pd.error); return json({ error: FIXED_ERR.resendCheck }, 500); }
+        if (pd.data === true) return json({ error: "This email already has an invite. Use Resend invite on their row in the list below." }, 409);
         return json({ error: "This email already has a login. Change their role to staff in the list below." }, 409);
       }
       if ((r.data?.users || []).length < 200) break;
@@ -532,6 +534,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     }
     // the email is the last step: if it cannot go out, nothing is kept (an invite nobody can open is worse than an error)
     const mail = staffInviteMail(name, inviteLink(SITE, tokenHash), SITE);
+    try { await db.rpc("invite_send_claim", { p_user: id, p_window_seconds: INVITE_RESEND_MS / 1000 }); } catch (_) { /* best effort: only starts the resend window */ }
     let sent = "error";
     if (INVITE_MAILER) { try { sent = await INVITE_MAILER(email, mail.subject, mail.text); } catch (x) { logErr(a, uid, id, { message: "mail: " + String((x as Error)?.message || x).replace(tokenHash, "[token]") }); } }
     if (sent !== "sent") { const c = await rollback("mail_" + (sent === "error" ? "failed" : sent), { message: "invite email not sent: " + sent }); return json({ error: FIXED_ERR.inviteMail + (c ? "" : " A login was left behind: find it in Accounts.") }, 502); }
@@ -544,23 +547,26 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     if (!target) return json({ error: "Pick the account." }, 400);
     const u = (await db.auth.admin.getUserById(target)).data?.user;
     if (!u?.email) return json({ error: "Account not found." }, 404);
-    const kinds = (((await db.from("login_events").select("kind").eq("user_id", target).in("kind", ["pw_first", "pw_changed", "login_ok"])).data) || []).map((x: any) => String(x.kind));
-    if (!isPendingInvite({ invited_at: u.invited_at }, kinds)) return json({ error: FIXED_ERR.resendDone }, 409);
-    const last = (await db.from("admin_activity").select("created_at").in("action", ["staff_invited", "staff_invite_resent"]).contains("details", { user_id: target }).order("created_at", { ascending: false }).limit(1)).data || [];
-    const wait = resendWaitMs(last[0]?.created_at);
-    if (wait > 0) return json({ error: FIXED_ERR.resendWait, retry_after: Math.ceil(wait / 1000) }, 429);
-    // already confirmed (they opened the first link) → a recovery token; otherwise a fresh invite token. Both land on Set your password.
-    const typ = u.email_confirmed_at ? "recovery" : "invite";
-    const gl = await db.auth.admin.generateLink({ type: typ, email: String(u.email).toLowerCase(), options: { redirectTo: SITE + "/account.html" } });
-    if (gl.error) return fail(json, a, uid, target, gl.error, "resend");
+    // only a staff login that has never signed in and has no password yet (auth fields); checked in the database
+    const pd = await db.rpc("invite_is_pending", { p_user: target });
+    if (pd.error) return fail(json, a, uid, target, pd.error, "resendCheck");
+    if (pd.data !== true) return json({ error: FIXED_ERR.resendDone }, 409);
+    // 1 per 5 minutes per account: one conditional upsert in the database (a concurrent second call waits on the row and loses), not read-then-write
+    const claim = await db.rpc("invite_send_claim", { p_user: target, p_window_seconds: INVITE_RESEND_MS / 1000 });
+    if (claim.error || typeof claim.data !== "number") return fail(json, a, uid, target, claim.error || { message: "invite_send_claim returned no number" }, "resendCheck");
+    if (claim.data > 0) return json({ error: FIXED_ERR.resendWait, retry_after: claim.data }, 429);
+    const release = async () => { try { await db.rpc("invite_send_release", { p_user: target }); } catch (_) { /* best effort */ } };
+    // the login is unconfirmed, so a fresh invite token replaces the old one (the previous link stops working)
+    const gl = await db.auth.admin.generateLink({ type: "invite", email: String(u.email).toLowerCase(), options: { redirectTo: SITE + "/account.html" } });
+    if (gl.error) { await release(); return fail(json, a, uid, target, gl.error, "resend"); }
     const tokenHash = gl.data?.properties?.hashed_token;
-    if (!tokenHash) return fail(json, a, uid, target, { message: "generateLink returned no token" }, "resend");
+    if (!tokenHash) { await release(); return fail(json, a, uid, target, { message: "generateLink returned no token" }, "resend"); }
     const pr = (await db.from("profiles").select("full_name,username").eq("id", target).maybeSingle()).data;
     const who = pr?.full_name || pr?.username || "there";
-    const mail = staffInviteMail(who, inviteLink(SITE, tokenHash, typ), SITE, { again: true });
+    const mail = staffInviteMail(who, inviteLink(SITE, tokenHash), SITE, { again: true });
     let sent = "error";
     if (INVITE_MAILER) { try { sent = await INVITE_MAILER(String(u.email).toLowerCase(), mail.subject, mail.text); } catch (x) { logErr(a, uid, target, { message: "mail: " + String((x as Error)?.message || x).replace(tokenHash, "[token]") }); } }
-    if (sent !== "sent") { logErr(a, uid, target, { message: "invite email not sent: " + sent }); return json({ error: FIXED_ERR.resendMail }, 502); }
+    if (sent !== "sent") { await release(); logErr(a, uid, target, { message: "invite email not sent: " + sent }); return json({ error: FIXED_ERR.resendMail }, 502); }
     await logActivity(db, uid, null, "staff_invite_resent", `Sent a new invite to ${who}`, { user_id: target });
     return json({ ok: true, resent: true });
   }

@@ -525,25 +525,11 @@ export function batchLabel(row: { summary?: string; details?: any }, codes: Map<
 /* ---- R4: staff invite email (our own mailer, our own link) and fixed user-facing errors ---- */
 /** The public contact address is the only address written in the invite body. Reply-To follows the student mailer (admission@mail.deutschfuralle.com on the Resend path; see FREEMAIL_FORGED_REPLYTO). */
 export const INVITE_CONTACT = "contact.deutschfuralle@gmail.com";
-/** At most one invite email per account in this window (first send or resend). */
+/** At most one invite email per account in this window (first send or resend). Enforced in the database (public.invite_send_claim), atomically. */
 export const INVITE_RESEND_MS = 5 * 60 * 1000;
-/** Milliseconds until another invite may be sent. 0 = allowed now. */
-export function resendWaitMs(lastAt: string | number | Date | null | undefined, now = Date.now()): number {
-  if (lastAt == null || lastAt === "") return 0;
-  const t = typeof lastAt === "number" ? lastAt : Date.parse(String(lastAt));
-  if (!Number.isFinite(t)) return 0;
-  return Math.max(0, t + INVITE_RESEND_MS - now);
-}
-/** Invited and has not yet set a password (no first-password or later change, and no password sign-in). Opening the invite link alone does not consume this. */
-export function isPendingInvite(u: { invited_at?: string | null } | null | undefined, kinds: Iterable<string> = []): boolean {
-  if (!u?.invited_at) return false;
-  for (const k of kinds) if (k === "pw_first" || k === "pw_changed" || k === "login_ok") return false;
-  return true;
-}
-/** The link opens our own account page. The page exchanges the token (verifyOtp), so it works in any browser (no PKCE verifier) and a mail scanner that only fetches the page cannot use the token up. type is "invite" for a first send, "recovery" for a resend once the login is already confirmed. */
-export function inviteLink(site: string, tokenHash: string, type = "invite"): string {
-  const t = type === "recovery" ? "recovery" : "invite";
-  return `${site}/account.html?mode=invite&token_hash=${encodeURIComponent(tokenHash)}&type=${t}`;
+/** The link opens our own account page. The page cleans the address bar, then exchanges the token (verifyOtp), so it works in any browser (no PKCE verifier) and a mail scanner that only fetches the page cannot use the token up. */
+export function inviteLink(site: string, tokenHash: string): string {
+  return `${site}/account.html?mode=invite&token_hash=${encodeURIComponent(tokenHash)}&type=invite`;
 }
 export function staffInviteMail(name: string, link: string, site = "https://www.deutschfuralle.com", opts: { again?: boolean } = {}): { subject: string; text: string } {
   const first = String(name || "").replace(/[\r\n<>]/g, " ").trim().split(/\s+/)[0] || "there";
@@ -570,7 +556,8 @@ export const FIXED_ERR = {
   resend: "Could not send a new invite. Try again.",
   resendMail: "The invite email could not be sent. Try again in a minute.",
   resendWait: "Please wait a few minutes before sending another invite to this person.",
-  resendDone: "This person has already set their password. They can use Forgot your password if they need a new link.",
+  resendCheck: "Could not check this invite. Try again.",
+  resendDone: "This person has already opened their invite or signed in, so there is nothing to resend. They can use Forgot your password if they need a new link.",
   load: "Could not load this. Try again.",
   add: "Could not add the student. Try again.",
   batch: "Could not assign the batch. Try again.",

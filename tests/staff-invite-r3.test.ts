@@ -8,6 +8,7 @@ type Call = { table: string; op: string; args: unknown[]; chain: [string, unknow
 /** Fake service-role client. `answer` decides each table call; `auth` fakes auth.admin. */
 function fakeDb(answer: (c: Call) => any, auth: Record<string, any> = {}) {
   const calls: Call[] = [], authCalls: { fn: string; args: unknown[] }[] = [];
+  const rpc = (_fn: string, _args: unknown = {}) => Promise.resolve({ data: null, error: null });   // R4: invite_is_pending / invite_send_claim (the R4 file tests them)
   const builder = (table: string) => {
     const c: Call = { table, op: "", args: [], chain: [] };
     const run = () => Promise.resolve(answer(c));
@@ -22,7 +23,7 @@ function fakeDb(answer: (c: Call) => any, auth: Record<string, any> = {}) {
     return b;
   };
   const admin = new Proxy({}, { get: (_t, fn: string) => (...args: unknown[]) => { authCalls.push({ fn, args }); return Promise.resolve(auth[fn] ? auth[fn](...args) : { data: null, error: null }); } });
-  return { calls, authCalls, from: builder, auth: { admin } };
+  return { calls, authCalls, from: builder, rpc, auth: { admin } };
 }
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s });
 const ctx = { json, today: () => "2026-12-06" };

@@ -13,7 +13,7 @@ const eq = (a, b, m) => assert.equal(JSON.stringify(a), JSON.stringify(b), m);
 const flush = async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setImmediate(r)); };
 
 function page(search, o = {}) {
-  const calls = { verify: [], update: [], gate: [], replace: [], signOut: 0, exchange: 0 };
+  const calls = { verify: [], update: [], gate: [], replace: [], seq: [], urlAtVerify: [], signOut: 0, exchange: 0 };
   const loc = { search, pathname: '/account.html', href: 'https://www.deutschfuralle.com/account.html' + search };
   const msgEl = { textContent: '', className: '' };
   const app = { innerHTML: '', dataset: {}, onForm: null,
@@ -27,7 +27,7 @@ function page(search, o = {}) {
   const session = o.noSession ? null : { user: { id: 'u1', email: 'new.staff@example.com', user_metadata: { full_name: 'Sara Khan' } } };
   let have = o.preSession ? session : null;
   const sb = { auth: {
-    verifyOtp: async (a) => { calls.verify.push(a); if (o.verifyError) return { data: {}, error: { message: 'Token has expired or is invalid' } }; have = session; return { data: { session, user: session.user }, error: null }; },
+    verifyOtp: async (a) => { calls.seq.push('verify'); calls.urlAtVerify.push(loc.search); calls.verify.push(a); if (o.verifyError) return { data: {}, error: { message: 'Token has expired or is invalid' } }; have = session; return { data: { session, user: session.user }, error: null }; },
     exchangeCodeForSession: async () => { calls.exchange++; return { data: {}, error: { message: 'PKCE code verifier not found' } }; },
     getSession: async () => ({ data: { session: have } }),
     updateUser: async (a) => { calls.update.push(a); return o.updateError ? { data: {}, error: { message: o.updateError } } : { data: { user: session.user }, error: null }; },
@@ -36,7 +36,7 @@ function page(search, o = {}) {
     FEATURES: { turnstile: false, google: false }, SITE: 'https://www.deutschfuralle.com', eyes() {}, turnstile: async () => null, remember: () => true, regionName: (x) => x,
     pwCheck: (pw, em) => pw.length < 10 ? 'Use at least 10 characters.' : !/[A-Z]/.test(pw) || !/[a-z]/.test(pw) || !/\d/.test(pw) ? 'Use capital and small letters and a number.' : em && pw.toLowerCase().includes(em.split('@')[0].toLowerCase()) ? 'Do not use your email name in the password.' : null,
     profile: async () => ({ role: o.role || 'staff', full_name: 'Sara Khan' }), gate: async (s) => { calls.gate.push(!!s); return o.gateResult === undefined ? true : o.gateResult; }, devId: () => 'd1' };
-  const ctx = { document: { getElementById: () => app, querySelector: () => null }, location: loc, history: { replaceState: (a, b, url) => { calls.replace.push(url); loc.search = url.includes('?') ? '?' + url.split('?')[1] : ''; } },
+  const ctx = { document: { getElementById: () => app, querySelector: () => null }, location: loc, history: { replaceState: (a, b, url) => { calls.seq.push('replace'); calls.replace.push(url); loc.search = url.includes('?') ? '?' + url.split('?')[1] : ''; } },
     URLSearchParams, setTimeout: (fn) => setImmediate(fn), clearTimeout() {}, Promise, DFA, fetch: async () => ({}), localStorage: { getItem() {}, setItem() {} }, sessionStorage: { removeItem() {} }, console };
   vm.createContext(ctx); vm.runInContext(acc, ctx);
   return { app, calls, loc, msgEl };
@@ -48,6 +48,8 @@ const submit = async (t, pw, pw2 = pw) => { const f = t.app.form; f.pw.value = p
   eq(t.calls.verify, [{ token_hash: 'HASH123', type: 'invite' }], 'the token is exchanged with verifyOtp');
   assert.equal(t.calls.exchange, 0, 'no PKCE code exchange: works in a browser that never asked for anything');
   eq(t.calls.replace, ['/account.html?mode=invite'], 'the token is removed from the address bar at once');
+  eq(t.calls.seq, ['replace', 'verify'], 'B23: history.replaceState runs BEFORE verifyOtp');
+  eq(t.calls.urlAtVerify, ['?mode=invite'], 'B23: when verifyOtp runs the address bar no longer holds the token (it is only in memory)');
   assert.ok(t.app.innerHTML.includes('Set your password') && t.app.innerHTML.includes('Welcome, Sara.') && t.app.innerHTML.includes('data-f="invite"'), 'lands on Set your password, greets by first name');
   assert.ok(!t.app.innerHTML.includes('Welcome back') && !t.app.innerHTML.includes('Log in</button>'), 'not the plain log in form');
   assert.ok(/name="pw"[^>]*data-strength/.test(t.app.innerHTML) && /name="pw2"/.test(t.app.innerHTML) && !t.app.innerHTML.includes('new.staff@example.com'), 'two password boxes with the strength hint'); }
@@ -79,7 +81,8 @@ const submit = async (t, pw, pw2 = pw) => { const f = t.app.form; f.pw.value = p
 { const t = page(''); await flush(); assert.ok(t.app.innerHTML.includes('Welcome back')); assert.equal(t.calls.verify.length, 0); }
 { const t = page('?mode=reset', { preSession: true }); await flush(); assert.ok(t.app.innerHTML.includes('Choose a new password')); }
 // source guards: nothing in the invite path depends on PKCE or puts a token anywhere
-assert.ok(/verifyOtp\(\{token_hash:th,type:typ\}\)/.test(acc) && /typ=qs.get\('type'\)==='recovery'\?'recovery':'invite'/.test(acc) && !/exchangeCodeForSession/.test(acc));
+assert.ok(/verifyOtp\(\{token_hash:th,type:'invite'\}\)/.test(acc) && !/exchangeCodeForSession/.test(acc) && !/recovery'\?'recovery'/.test(acc));
+assert.ok(acc.indexOf("history.replaceState(null,'',location.pathname+'?mode=invite')") < acc.indexOf('sb.auth.verifyOtp({token_hash:th'), 'source order: replaceState before verifyOtp');
 assert.ok(/history\.replaceState\(null,'',location\.pathname\+'\?mode=invite'\)/.test(acc));
 assert.ok(rd('account.html').includes('dfa-account.js?v=45'), 'account.js cache-bust bumped');
 
@@ -112,10 +115,10 @@ assert.ok(!direct(adm).concat(direct(pro)).some((s) => /enadd|data-p=export|data
 const html = rd('admin.html');
 assert.ok(html.includes('dfa-admin-pro.css?v=7') && html.includes('dfa-admin-pro.js?v=11') && html.includes('dfa-admin.js?v=57') && html.includes('dfa-auth.js?v=47'));
 
-// ---- 9. resend of a confirmed invite uses type=recovery on the same Set-your-password step
+// ---- 9. a link can only ever be exchanged as an invite (the page ignores a type in the URL)
 { const t = page('?mode=invite&token_hash=HASH456&type=recovery'); await flush();
-  eq(t.calls.verify, [{ token_hash: 'HASH456', type: 'recovery' }], 'a resend token is exchanged as recovery');
-  assert.ok(t.app.innerHTML.includes('Set your password') && t.app.innerHTML.includes('Welcome, Sara.'), 'still lands on Set your password'); }
+  eq(t.calls.verify, [{ token_hash: 'HASH456', type: 'invite' }], 'the type always comes from the page, not the URL');
+  eq(t.calls.seq, ['replace', 'verify'], 'replaceState first here too'); }
 
 // ---- 10. Accounts: Resend invite is shown only on pending invites, confirms, and never receives a link back
 { const acc = pro.slice(pro.indexOf('async function accountsTab'), pro.indexOf('function staffInviteDlg'));
