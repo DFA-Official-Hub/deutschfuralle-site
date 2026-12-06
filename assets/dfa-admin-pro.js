@@ -632,7 +632,11 @@ function staffPermsDlg(a,again){
      applied or a save is running (no double submit), and the result is checked against what the server stored. */
   var NAME=a.full_name||a.username||'this staff member',busy=0,pend=0,PL={teacher:'Teacher',front_desk:'Front desk'};
   var pres=[].slice.call(f.querySelectorAll('[data-pre]')).filter(function(b){return b.dataset.pre!=='clear'});
-  function sync(){ok.disabled=!!(busy||pend);ok.setAttribute('aria-busy',busy||pend?'true':'false')}
+  var cancel=f.querySelector('[value=cancel]');
+  function sync(){ok.disabled=!!(busy||pend);ok.setAttribute('aria-busy',busy||pend?'true':'false');if(cancel){cancel.disabled=!!busy;cancel.setAttribute('aria-busy',busy?'true':'false')}g.dataset.saving=busy?'1':''}
+  /* R8: Cancel, Esc and the dialog cancel event must not close the box while Save is still running */
+  g.addEventListener('cancel',function(ev){if(busy)ev.preventDefault()});
+
   function note(t,bad){m.textContent=t;m.classList.toggle('adm-err',!!bad)}
   pres.forEach(function(b){b.disabled=true;b.setAttribute('aria-busy','true')});pend++;sync(); /* Save waits for the presets too (about a second) */
   var PP=getPresets();PP.then(function(P){pend--;sync();pres.forEach(function(b){b.disabled=false;b.removeAttribute('aria-busy')});if(!P)note('The presets could not be loaded. Switch the permissions on by hand.',true)});
@@ -641,14 +645,15 @@ function staffPermsDlg(a,again){
     pend++;sync();note('Applying the '+PL[n]+' preset…');var P=await PP;if(!P){PP=getPresets();P=await PP}pend--;sync();
     if(!g.open)return;if(!P||!P[n]){note('The preset could not be loaded. Switch the permissions on by hand.',true);return}
     apply(P[n]);note(PL[n]+' preset applied. Press Save to keep it.')}});
-  f.onsubmit=async function(ev){if(ev.submitter&&ev.submitter.value==='cancel')return;ev.preventDefault();if(busy||pend)return;busy=1;sync();note('Saving…');
+  f.onsubmit=async function(ev){if(ev.submitter&&ev.submitter.value==='cancel'){if(busy)ev.preventDefault();return}ev.preventDefault();if(busy||pend)return;busy=1;sync();note('Saving…');
     var perms={};PERM_UI.forEach(function(x){perms[x[0]]=!!(f.elements[x[0]]&&f.elements[x[0]].checked)});var dis=!!(f.elements.disabled&&f.elements.disabled.checked);
     var r=await inv('pro_staff_perms',{user_id:a.id,perms:perms,disabled:dis});busy=0;sync();
-    if(!(r.data&&r.data.ok)){note(err(r,'Could not save the permissions.')+' Nothing was changed.',true);return}
-    if(!permsMatch(perms,dis,r.data)){note('The saved permissions do not match what you picked. Close this, reload the list and check again.',true);return}
+    var fail=!(r.data&&r.data.ok)?err(r,'Could not save the permissions.')+' Nothing was changed.':!permsMatch(perms,dis,r.data)?'The saved permissions do not match what you picked. Close this, reload the list and check again.':'';
+    if(fail){if(g.open)note(fail,true);else toast(fail);return}
     var on=PERM_UI.filter(function(x){return perms[x[0]]}).map(function(x){return x[1]});
     var same=!!a.disabled===dis&&PERM_UI.every(function(x){return !!p[x[0]]===perms[x[0]]});
-    g.close();toast((same?'Saved, nothing changed for ':'Saved for ')+NAME+': '+(dis?'staff access switched off.':on.length?on.join(', ')+'.':'everything off.'));if(again)again()}
+    var msg=(same?'Saved, nothing changed for ':'Saved for ')+NAME+': '+(dis?'staff access switched off.':on.length?on.join(', ')+'.':'everything off.');
+    if(g.open)g.close();toast(msg);if(again)again()}
 }
 /* R7: Save only reports success when the server's stored row equals what was sent */
 function permsMatch(sent,dis,res){var p=res&&res.perms;if(!p)return false;if(!!res.disabled!==!!dis)return false;return PERM_UI.every(function(x){return !!p[x[0]]===!!sent[x[0]]})}

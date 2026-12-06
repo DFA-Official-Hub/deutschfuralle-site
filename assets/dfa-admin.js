@@ -149,7 +149,7 @@ function permWatch(){if(PWATCH)return;PWATCH=true;window.addEventListener('focus
 /* R6b: listeners on window/document are registered once per key; a re-init replaces the old one instead of adding another */
 function on1(k,el,type,fn){var R=window.__admL||(window.__admL={});if(R[k])R[k][0].removeEventListener(R[k][1],R[k][2]);R[k]=[el,type,fn];el.addEventListener(type,fn)}
 /* R6b: a re-init (e.g. a permission change) first closes every open dialog, so nothing (amounts, contacts) stays on screen from the old access */
-function closeDialogs(){document.querySelectorAll('dialog.adm-dlg').forEach(function(o){try{o.close()}catch(e){}o.remove()})}
+function closeDialogs(){document.querySelectorAll('dialog.adm-dlg').forEach(function(o){if(o.dataset&&o.dataset.saving==='1')return;try{o.close()}catch(e){}o.remove()})}
 async function init(){closeDialogs();var p=await DFA.profile();
  if(!p||(p.role!=='admin'&&p.role!=='staff')){app.innerHTML='<div class="ac-card"><h2>Not available</h2><p>This page is for site staff only. <a href="account.html">Go to your account</a>.</p></div>';return}
  ROLE=p.role;MONEY=true;var PERMS=null;
@@ -190,6 +190,10 @@ function dlg(html){
 function whoLine(x){return x?(x.full_name||x.email||'this student')+' · '+(x.student_id||'no ID yet'):'this student'}
 /* F5: the server sends has_docs (not the invoice number) to staff without money access */
 function hasDocs(x){return !!(x&&(x.invoice_no||x.has_docs))}
+/* R8: failed file jobs on the Files row. The server already sanitised last_error (staff get a fixed sentence). Escape and cap anyway. */
+function jobErrHtml(jobs,already){var seen=String(already||'');return ((jobs||[]).filter(function(j){return j&&j.last_error&&j.last_error!==seen}).map(function(j){var t=String(j.last_error).slice(0,180);return '<span class="adm-mut adm-blk adm-err" data-jerr="'+E(j.kind||'')+'">'+E((j.label||'File job')+': '+t)+'</span>'}).join(''))}
+async function attachJobErrors(rows){if(!rows||!rows.length)return;try{var r=await DFA.invoke('admission',{action:'pro_doc_jobs',ids:rows.map(function(x){return x.id})});var by=(r.data&&r.data.ok&&r.data.jobs)||{};rows.forEach(function(x){x.jobs=by[x.id]||by[String(x.id)]||[]})}catch(e){rows.forEach(function(x){if(!x.jobs)x.jobs=[]})}}
+
 function resendDlg(id,cert,bal,x){var who=whoLine(x);var g=dlg('<h3>Resend documents</h3><p class="adm-mut">Email to <b>'+E(who)+'</b> from admission@. Choose what to send.</p><label class="adm-ck" title="Attach the Confirmation of Registration PDF."><input type="checkbox" name="i" value="admission" checked> Admission form</label>'+(MONEY?'<label class="adm-ck" title="Attach every fee receipt this student has."><input type="checkbox" name="i" value="receipt" checked> Fee receipt(s)</label>':'')+'<label class="adm-ck'+(cert?'':' adm-dis')+'" title="Attach the participation certificate (only once it is issued)."><input type="checkbox" name="i" value="certificate"'+(cert?'':' disabled')+'> Certificate'+(cert?'':' (not issued)')+'</label>'+(MONEY?'<label class="adm-ck'+(bal?'':' adm-dis')+'" title="Add a fee reminder with the open balance, due date and bank details."><input type="checkbox" name="i" value="reminder"'+(bal?'':' disabled')+'> Payment reminder'+(bal?'':' (no balance due)')+'</label>':'')+'');
  var f=g.querySelector('form'),m=g.querySelector('.adm-dmsg');f.querySelector('[value=ok]').textContent='Email to student';f.onsubmit=async function(ev){if(ev.submitter&&ev.submitter.value==='cancel')return;ev.preventDefault();var it=[].map.call(f.querySelectorAll('input[name=i]:checked'),function(x){return x.value});if(!it.length){m.textContent='Pick at least one item.';return}
   if(!confirm('Email '+it.join(', ')+' to '+who+' now?'))return;var sb2=f.querySelector('[value=ok]');sb2.disabled=true;m.textContent='Sending…';var r,tries=0;do{r=await DFA.invoke('admission',{action:'resend',id:id,items:it});if(r.data&&r.data.retry)m.textContent='Preparing documents… ('+(++tries)+')'}while(r.data&&r.data.retry&&tries<5);sb2.disabled=false;
@@ -280,7 +284,7 @@ function cardHtml(x,PAYS){var pend=x.status==='pending';
    feeBody=(stat?'<div class="adm-r adm-full"><dd>'+stat+'</dd></div>':'')+row('Invoice No.',x.invoice_no&&'<span class="adm-nw">'+E(x.invoice_no)+'</span>','inv')+row('Payments',histHtml(PAYS[x.id],act),'hist');
    if(x.balance_due>0)feeBtns=bt('inst','Add installment payment','inst','',' data-bal="'+x.balance_due+'"')+bt('plan',hasPlan?'Change installment plan':'Set installment plan','planEdit','outline');
    if(!MONEY){feeBody='';feeBtns=''}} /* F5: no invoice number without money access */
-  var docBody=row('Files',(L.length?'<div class="adm-links">'+L.join('')+'</div>':'')+(x.docs_error?'<span class="adm-mut adm-blk">'+E(x.docs_error)+'</span>':'')+(!L.length&&pend?'<span class="adm-mut">No receipt uploaded</span>':''),'docs')+row('Last sent',sent,'sent');
+  var docBody=row('Files',(L.length?'<div class="adm-links">'+L.join('')+'</div>':'')+(x.docs_error?'<span class="adm-mut adm-blk">'+E(x.docs_error)+'</span>':'')+jobErrHtml(x.jobs,x.docs_error)+(!L.length&&pend?'<span class="adm-mut">No receipt uploaded</span>':''),'docs')+row('Last sent',sent,'sent');
   var docBtns=hasDocs(x)&&!pend?bt('resend','Resend documents','resend','outline',' data-cert="'+(x.certificate_no&&!x.certificate_revoked_at?1:0)+'" data-bal="'+(x.balance_due>0?1:0)+'"')+bt('regen','Rebuild documents','regen','outline')+(x.last_docs_sent_at?(waDigits(x.phone)||x.has_phone?bt('wa','WhatsApp student','wa','adm-wa'):bt('wacopy','WhatsApp message','wacopy','outline')):''):'';
   var certBtns=act&&!x.certificate_no?bt('cert','Issue participation certificate','certify','outline',' data-end="'+E(x.end_date||'')+'"')+bt('hold',x.certificate_hold?'Release certificate hold':'Hold certificate',x.certificate_hold?'release':'hold','outline',' data-h="'+(x.certificate_hold?0:1)+'"'):'';
   if(x.certificate_no)certBtns+=bt('crev',x.certificate_revoked_at?'Restore certificate':'Revoke certificate',x.certificate_revoked_at?'crestore':'crev','outline'+(x.certificate_revoked_at?'':' danger'),' data-u="'+(x.certificate_revoked_at?1:0)+'"');
@@ -288,7 +292,7 @@ function cardHtml(x,PAYS){var pend=x.status==='pending';
   return '<article class="adm-card" data-id="'+x.id+'" data-stid="'+E(x.student_id||'')+'" data-seq="'+ENRSEQ+'" data-q=""'+E([x.full_name,x.email,x.phone,x.student_id,x.batch_code,x.invoice_no,x.certificate_no].join(' ').toLowerCase())+'">'+head+'<div class="adm-secs">'+
    sec('Student','secStudent',who,bt('info','Edit student details','info','outline'))+
    ((!MONEY&&!pend)||(pend&&ROLE!=='admin')?'':sec(pend?'Payment':'Fees and payments',pend?'plan':'fee',feeBody,feeBtns,'adm-sec-fee'))+
-   (pend&&!L.length?'':sec('Documents','docs',docBody,docBtns))+
+   (pend&&!L.length&&!x.docs_error&&!((x.jobs||[]).some(function(j){return j&&j.last_error}))?'':sec('Documents','docs',docBody,docBtns))+
    (pend?'':sec('Certificate','cert',row('Number',cert,'cert'),certBtns))+'</div>'+foot+'</article>'}
 function wireCards(B,rows,PAYS,filter){B.querySelectorAll('[data-plan]').forEach(function(p){var card=p.closest('.adm-card'),dd=p.closest('dd'),pw=dd.querySelector('[data-pw]'),cs=card.querySelector('[data-c]'),ss=card.querySelector('[data-s]'),ed=null;
   p.onchange=function(){dd.querySelector('[data-faw]').hidden=p.value!=='two';pw.hidden=p.value!=='custom';if(p.value==='custom'&&!ed)ed=pw._ed=wirePlan(pw,function(){return {fee:cfee(cs.value),start:ss.value}},{first:true,n:3})};
@@ -359,6 +363,7 @@ async function refreshOne(id){var B=document.getElementById('adm-body'),old=B&&B
  if(!old||ROLE!=='admin')return enr();old.classList.add('adm-busy1');
  var R=await Promise.all([sb.from('enrollments').select('*').eq('id',id).maybeSingle(),sb.from('payments').select('*').eq('enrollment_id',id)]);
  var x=R[0].data;if(!x||!old.isConnected)return enr();var PAYS={};PAYS[id]=R[1].data||[];
+ await attachJobErrors([x]);
  var tmp=document.createElement('div');tmp.innerHTML=cardHtml(x,PAYS);var nc=tmp.firstElementChild;old.replaceWith(nc);
  var all=Object.assign(B._pays||{},PAYS);wireCards(nc,[x],PAYS,ST.filter);
  if(PRO)await PRO.decorate(B,[x],all,B._refresh||function(){enr()}).catch(function(e){console.warn('decorate',e)});return nc}
@@ -381,6 +386,7 @@ async function enr(filter,keepFocus){if(typeof filter==='string'&&filter)ST.filt
  var h=PRO?(await barP)+'<select id="enf" hidden aria-hidden="true" tabindex="-1" title="Current filter (internal)">'+FILTERS.map(function(s){return '<option'+(s===filter?' selected':'')+'>'+s+'</option>'}).join('')+'</select>'
   :'<div class="adm-bar"><label>'+lab('show','Show')+' <select id="enf"'+T('show')+'>'+['all','pending','active','fee pending','expired','revoked'].map(function(s){return '<option'+(s===filter?' selected':'')+'>'+s+'</option>'}).join('')+'</select></label><input type="search" id="enq" class="adm-q" placeholder="Search name, email, ID, batch'+(MONEY?', invoice':'')+'" aria-label="Search students"'+T('search')+'><span data-cnt="found" data-t="'+r.data.length+' found">'+r.data.length+' found</span><button type="button" class="btn outline sm" id="enadd"'+T('add')+'>Add student</button></div><div id="enform"></div>';
  if(seq!==ENRSEQ)return;
+ await attachJobErrors(r.data);
  h+=r.data.length?'<div class="adm-cards">'+r.data.map(function(x){return cardHtml(x,PAYS)}).join('')+'</div>':'<p class="adm-mut adm-empty0">'+(ST.q?'No student matches “'+E(ST.q)+'”. Check the spelling or clear the search.':'Nothing here.')+'</p>';
   if(PRO&&total>ST.size)h+=PRO.pager(ST,total,Math.max(1,Math.ceil(total/ST.size)),'bottom');
   /* QA3: the search box is the same element before and after drawing, so its text, focus and caret are never reset (fast typing can't lose letters) */

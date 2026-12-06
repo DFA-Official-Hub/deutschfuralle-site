@@ -1,6 +1,6 @@
 // Admin portal upgrade (WD-3): actions behind the "pro_" prefix, plus the activity log writer used by index.ts.
 // Every caller is already signed in, confirmed and admin/staff (index.ts checks that and allowed() before calling).
-import { cleanRef, applyDiscount, undoDiscount, planDue, parseOffsets, offsetsError, nextReminder, isPaused, proofPath, proofPathOk, PROOF_TYPES, PROOF_MAX, dashboard, staffRow, staffPay, canSeeMoney, mailRowsNoMoney, stripMoney, MONEY_FILTERS, MONEY_SORTS, dashboardNoMoney, reminderRowNoMoney, isMoneyActivity, addStudentRow, searchOr, confirmOk, sameJson, STAFF_MAIL_ERR, STAFF_ENR_COLS, STAFF_PAY_COLS, allowed, denyMessage, batchLabel, PERM_KEYS, STAFF_PRESETS, applyPreset, parsePerms, emptyPerms, type Role, type StaffPerms } from "./prologic.ts";
+import { cleanRef, applyDiscount, undoDiscount, planDue, parseOffsets, offsetsError, nextReminder, isPaused, proofPath, proofPathOk, PROOF_TYPES, PROOF_MAX, dashboard, staffRow, staffPay, canSeeMoney, mailRowsNoMoney, stripMoney, MONEY_FILTERS, MONEY_SORTS, dashboardNoMoney, reminderRowNoMoney, isMoneyActivity, addStudentRow, searchOr, confirmOk, sameJson, STAFF_MAIL_ERR, STAFF_ENR_COLS, STAFF_PAY_COLS, allowed, denyMessage, visibleJobErrors, batchLabel, PERM_KEYS, STAFF_PRESETS, applyPreset, parsePerms, emptyPerms, type Role, type StaffPerms } from "./prologic.ts";
 import { method as payMethod, type Inst } from "./plan.ts";
 import { testConfirmOk, testConfirmWord, expectSidOk, actorLabel, activityKind, proofBytesOk, PROOF_MIN, adjustmentMail, inviteLink, staffInviteMail, FIXED_ERR, INVITE_RESEND_MS, inviteRotated, inviteWaitSeconds } from "./prologic.ts";
 import { SITE } from "./templates.ts";
@@ -186,6 +186,22 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const rows = (r.data || []).map((e: any) => money ? staffRow(e) : stripMoney(staffRow(e))), eids = rows.map((e: any) => e.id);
     const pays = !money || body.pays === false || !eids.length ? [] : ((await db.from("payments").select(STAFF_PAY_COLS).in("enrollment_id", eids).order("installment_no")).data || []).map(staffPay);
     return json({ ok: true, rows, count: r.count || 0, pays, flags: { staff_payments: flag, perms, money } });
+  }
+  if (a === "pro_doc_jobs") {
+    // batch of failed/retrying file jobs for the Files row (service_role only table). Text is already sanitised.
+    const ids = (Array.isArray(body.ids) ? body.ids : []).map(Number).filter((x: number) => x > 0).slice(0, 500);
+    if (!ids.length) return json({ ok: true, jobs: {} });
+    const r = await db.from("doc_jobs").select("enrollment_id,kind,status,last_error").in("enrollment_id", ids).in("status", ["error", "pending"]);
+    if (r.error) return fail(json, a, uid, null, r.error, "load");
+    const money = canSeeMoney(role, ctx.perms || null);
+    const jobs: Record<string, ReturnType<typeof visibleJobErrors>> = {};
+    for (const j of r.data || []) {
+      const row = visibleJobErrors([j], role, money)[0];
+      if (!row) continue;
+      const k = String(j.enrollment_id);
+      (jobs[k] = jobs[k] || []).push(row);
+    }
+    return json({ ok: true, jobs });
   }
   if (a === "pro_reveal") {
     // one contact of one student, on click; always logged with who looked

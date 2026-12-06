@@ -8,10 +8,10 @@ const fakeTarget = () => { const L = []; return { L, addEventListener: (t, f) =>
 
 // (1) init() first closes and removes every open admin dialog
 assert.match(ADM, /async function init\(\)\{closeDialogs\(\);var p=await DFA\.profile\(\);/, 'closeDialogs is the first thing init does');
-{ const log = []; const dl = (id, bad) => ({ close() { log.push('close' + id); if (bad) throw new Error('not open'); }, remove() { log.push('remove' + id); } });
-  const document = { querySelectorAll: (sel) => { assert.equal(sel, 'dialog.adm-dlg'); return [dl(1), dl(2, true)]; } };
+{ const log = []; const dl = (id, bad, saving) => ({ dataset: saving ? { saving: '1' } : {}, close() { log.push('close' + id); if (bad) throw new Error('not open'); }, remove() { log.push('remove' + id); } });
+  const document = { querySelectorAll: (sel) => { assert.equal(sel, 'dialog.adm-dlg'); return [dl(1), dl(2, true), dl(3, false, true)]; } };
   new Function('document', fn(ADM, 'closeDialogs') + ';closeDialogs()')(document);
-  assert.deepEqual(log, ['close1', 'remove1', 'close2', 'remove2'], 'every dialog is closed and removed, even one that throws on close'); }
+  assert.deepEqual(log, ['close1', 'remove1', 'close2', 'remove2'], 'every dialog is closed and removed, even one that throws on close; a mid-save dialog is left alone'); }
 
 // (2) window/document listeners in init (admin.js) and in ADMPRO (pro.js) are registered once per key
 { const on1 = new Function('window', fn(ADM, 'on1') + ';return on1')({});
@@ -33,5 +33,5 @@ assert.doesNotMatch(ADM, /[^.\w]addEventListener\('hashchange'/, 'no bare hashch
 // (3) pending card, non-admin: course as plain text, no start-date picker (both are activation, which is admin-only)
 assert.match(ADM, /var PA=pend&&ROLE==='admin';\n\s*var crs=pend&&!PA\?'<span class="adm-nw">'\+E\(/);
 assert.match(ADM, /var acc=pend&&!PA\?'':pend\?'<label class="adm-mut adm-nw">Start <input type="date" data-s/);
-assert.ok(HTML.includes('dfa-admin-pro.js?v=16') && HTML.includes('dfa-admin.js?v=61'), 'cache-bust bumped');
+assert.ok(HTML.includes('dfa-admin-pro.js?v=17') && HTML.includes('dfa-admin.js?v=62'), 'cache-bust bumped');
 console.log('staff-qa-r6b-ui.test.mjs: OK');

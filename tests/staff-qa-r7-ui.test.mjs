@@ -16,9 +16,9 @@ assert.match(dlgSrc, /ev\.preventDefault\(\);if\(busy\|\|pend\)return;busy=1;syn
 // the old pattern (await the network inside the click, Save always enabled) is gone
 assert.doesNotMatch(dlgSrc, /var P=await getPresets\(\);if\(!P\|\|!P\[n\]\)/);
 // clear saved / failed result
-assert.match(dlgSrc, /note\(err\(r,'Could not save the permissions\.'\)\+' Nothing was changed\.',true\);return\}/);
-assert.match(dlgSrc, /if\(!permsMatch\(perms,dis,r\.data\)\)\{note\('The saved permissions do not match what you picked\./);
-assert.match(dlgSrc, /toast\(\(same\?'Saved, nothing changed for ':'Saved for '\)\+NAME\+': '/);
+assert.match(dlgSrc, /err\(r,'Could not save the permissions\.'\)\+' Nothing was changed\./);
+assert.match(dlgSrc, /!permsMatch\(perms,dis,r\.data\)\?'The saved permissions do not match what you picked\./);
+assert.match(dlgSrc, /var msg=\(same\?'Saved, nothing changed for ':'Saved for '\)\+NAME\+': '/);
 assert.match(dlgSrc, /function note\(t,bad\)\{m\.textContent=t;m\.classList\.toggle\('adm-err',!!bad\)\}/);
 const PERM_UI = [['a'], ['b']];
 const permsMatch = new Function('PERM_UI', 'return ' + fn(PRO, 'permsMatch'))(PERM_UI);
@@ -33,5 +33,5 @@ assert.match(PRO, /html:'<p>The website login '\+who\+' will be deleted for good
 // 3) the refused-resend row text uses the error colour (adm-mut alone would win otherwise)
 assert.match(CSS, /\.adm-dmsg\.adm-err,\.adm-mut\.adm-err,\[data-rmsg\]\.adm-err\{color:#a32020;font-weight:600\}/);
 assert.match(PRO, /if\(rm\)\{rm\.textContent=msg;rm\.classList\.add\('adm-err'\)\}/);
-assert.ok(HTML.includes('dfa-admin-pro.js?v=16') && HTML.includes('dfa-admin-pro.css?v=8') && HTML.includes('dfa-admin.js?v=61'), 'cache-bust bumped');
+assert.ok(HTML.includes('dfa-admin-pro.js?v=17') && HTML.includes('dfa-admin-pro.css?v=8') && HTML.includes('dfa-admin.js?v=62'), 'cache-bust bumped');
 console.log('staff-qa-r7-ui.test.mjs: OK');
