@@ -33,5 +33,5 @@ assert.match(PRO, /html:'<p>The website login '\+who\+' will be deleted for good
 // 3) the refused-resend row text uses the error colour (adm-mut alone would win otherwise)
 assert.match(CSS, /\.adm-dmsg\.adm-err,\.adm-mut\.adm-err,\[data-rmsg\]\.adm-err\{color:#a32020;font-weight:600\}/);
 assert.match(PRO, /if\(rm\)\{rm\.textContent=msg;rm\.classList\.add\('adm-err'\)\}/);
-assert.ok(HTML.includes('dfa-admin-pro.js?v=18') && HTML.includes('dfa-admin-pro.css?v=9') && HTML.includes('dfa-admin.js?v=62'), 'cache-bust bumped');
+assert.ok(HTML.includes('dfa-admin-pro.js?v=19') && HTML.includes('dfa-admin-pro.css?v=9') && HTML.includes('dfa-admin.js?v=62'), 'cache-bust bumped');
 console.log('staff-qa-r7-ui.test.mjs: OK');

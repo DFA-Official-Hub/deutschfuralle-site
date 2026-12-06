@@ -642,16 +642,21 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     next.disabled = typeof body.disabled === "boolean" ? !!body.disabled : cur.disabled;
     const src = body.perms && typeof body.perms === "object" ? body.perms : body;
     for (const k of PERM_KEYS) next[k] = typeof src[k] === "boolean" ? !!src[k] : cur[k];
+    // Idempotent: if the stored flags already match, skip the write and return them (a retried or late client can confirm).
+    const same = PERM_KEYS.every((k) => cur[k] === next[k]) && cur.disabled === next.disabled;
+    if (same) return json({ ok: true, perms: cur, disabled: cur.disabled });
     const patch: Record<string, unknown> = { updated_at: new Date().toISOString(), updated_by: uid, disabled: next.disabled };
     for (const k of PERM_KEYS) patch[k] = next[k];
     const up = await db.from("staff_permissions").upsert({ user_id: target, ...patch });
     if (up.error) { logErr(a, uid, target, up.error); return json({ error: FIXED_ERR.perms }, 500); }
+    const storedRow = (await db.from("staff_permissions").select("*").eq("user_id", target).maybeSingle()).data;
+    const after = storedRow ? parsePerms(storedRow) : next;
     const changed: string[] = [];
-    for (const k of PERM_KEYS) if (cur[k] !== next[k]) changed.push(`${k} ${cur[k] ? "on" : "off"} → ${next[k] ? "on" : "off"}`);
-    if (cur.disabled !== next.disabled) changed.push(`disabled ${cur.disabled ? "on" : "off"} → ${next.disabled ? "on" : "off"}`);
+    for (const k of PERM_KEYS) if (cur[k] !== after[k]) changed.push(`${k} ${cur[k] ? "on" : "off"} → ${after[k] ? "on" : "off"}`);
+    if (cur.disabled !== after.disabled) changed.push(`disabled ${cur.disabled ? "on" : "off"} → ${after.disabled ? "on" : "off"}`);
     const who = pr.full_name || pr.username;
-    await logActivity(db, uid, null, "staff_permissions", changed.length ? `Permissions for ${who}: ${changed.join(", ")}`.slice(0, 500) : `Permissions for ${who} saved (no change)`, { user_id: target, before: cur, after: next });
-    return json({ ok: true, perms: next, disabled: next.disabled });
+    await logActivity(db, uid, null, "staff_permissions", changed.length ? `Permissions for ${who}: ${changed.join(", ")}`.slice(0, 500) : `Permissions for ${who} saved (no change)`, { user_id: target, before: cur, after });
+    return json({ ok: true, perms: after, disabled: after.disabled });
   }
   if (a === "pro_staff_disable") {
     const target = String(body.user_id || "");
