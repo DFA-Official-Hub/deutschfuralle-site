@@ -1,0 +1,22 @@
+// node --test tests/staff-money-gate-ui.test.mjs — R5 money gate, browser side: the UI leaves money places out when the server omits the fields.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const read = (p) => readFileSync(new URL('../' + p, import.meta.url), 'utf8');
+const PRO = read('assets/dfa-admin-pro.js'), ADM = read('assets/dfa-admin.js'), HTML = read('admin.html');
+const MIG = read('supabase/migrations/20261126090000_staff_money_gate.sql');
+assert.match(PRO, /function money\(\)\{return can\('record_payments'\)\|\|can\('discounts_refunds'\)\}/, 'one money() rule: record_payments OR discounts_refunds');
+assert.match(PRO, /if\(D\.money===false\)\{B\.innerHTML='<h3>Dashboard<\/h3>/, 'dashboard has a no-money layout (head counts only)');
+assert.match(PRO, /money\(\)\|\|\(c\[0\]!=='fee pending'&&c\[0\]!=='overdue'\)/, 'fee chips hidden without money');
+assert.match(PRO, /money\(\)\|\|\(k!=='due_date\.asc'&&k!=='balance_due\.desc'\)/, 'money sorts hidden without money');
+assert.match(PRO, /money\(\)\?'<th>Balance<\/th>':''/, 'batch list drops the Balance column (it used to say "Paid" for a missing balance)');
+assert.match(PRO, /D\.money!==false\?'<th>Balance<\/th><th>Due<\/th><th>Sent<\/th>'/, 'reminders drop balance / due / stage columns');
+assert.match(PRO, /money\(\)\|\|\(k!=='payments'&&k!=='adjustments'\)/, 'export: payments and refunds lists hidden without money');
+assert.match(PRO, /\['Total fee','Paid','Balance','Next due','Amount','Fee before','Fee after'\]\.forEach/, 'export: money columns removed without money');
+assert.match(PRO, /money\(\)\?sb\.from\('fee_adjustments'\)/, 'cards do not read fee_adjustments without money');
+assert.match(ADM, /MONEY=!PERMS\.disabled&&!!\(PERMS\.record_payments\|\|PERMS\.discounts_refunds\)/, 'card renderer uses the same rule');
+assert.match(ADM, /!MONEY&&!pend\?sec\('Invoice'/, 'no "Fees and payments" section without money, only the invoice number');
+assert.match(ADM, /if\(MONEY\)L\.push\(DFA\.receiptPills/, 'no receipt pills without money');
+assert.ok(HTML.includes('dfa-admin-pro.js?v=12') && HTML.includes('dfa-admin.js?v=58'), 'cache-bust bumped');
+assert.match(MIG, /staff_can\('discounts_refunds'\)\) or \(select private\.staff_can\('record_payments'\)\)/);
+assert.doesNotMatch(MIG.split('create policy')[1], /view_students/, 'view_students alone no longer reads fee_adjustments');
+console.log('staff-money-gate-ui.test.mjs: OK');
