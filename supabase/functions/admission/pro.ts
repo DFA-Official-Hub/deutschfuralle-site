@@ -612,7 +612,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     if (sent !== "sent") return await failed("mail_" + (sent === "error" ? "failed" : sent), { message: "invite email not sent: " + sent }, FIXED_ERR.resendMail);
     const at = new Date().toISOString();
     await logActivity(db, uid, null, "staff_invite_resent", `Sent a new invite to ${who} (the earlier link no longer works)`, { user_id: target });
-    return json({ ok: true, resent: true, sent_at: at, old_link_replaced: true });
+    return json({ ok: true, resent: true, sent_at: at, previous_invite_replaced: true });
   }
     if (a === "pro_staff_perms") {
     const target = String(body.user_id || "");

@@ -139,10 +139,17 @@ var TABS=[['db','Dashboard','dashboard'],['en','Students','students'],['bt','Bat
 async function loadCourses(){try{var c=JSON.parse(sessionStorage.getItem('dfa-adm-courses')||'null');if(c&&Date.now()-c.at<10*60e3&&Array.isArray(c.list)&&c.list.length){COURSES=c.list;sb.from('courses').select('*').order('duration_days').then(function(r){if(r.data&&r.data.length){COURSES=sortCourses(r.data);try{sessionStorage.setItem('dfa-adm-courses',JSON.stringify({at:Date.now(),list:COURSES}))}catch(e){}}});return}}catch(e){}
  COURSES=sortCourses((await sb.from('courses').select('*').order('duration_days')).data||[]);try{sessionStorage.setItem('dfa-adm-courses',JSON.stringify({at:Date.now(),list:COURSES}))}catch(e){}}
 function openTab(t){var b=app.querySelector('.adm-tabs [data-t="'+t+'"]');if(b)b.click()}
+/* R6: permission changes apply without a reload: re-check on focus / when the tab becomes visible and every 3 minutes (staff only) */
+var PSIG=null,PWATCH=false,PLAST=0,PBUSY=false;
+function permSig(role,pm){if(role!=='staff')return String(role||'');var o=pm||{};return 'staff|'+Object.keys(o).filter(function(k){return typeof o[k]==='boolean'}).sort().map(function(k){return k+(o[k]?1:0)}).join(',')}
+async function permCheck(force){if(PBUSY||PSIG===null)return;if(!force&&Date.now()-PLAST<20e3)return;PLAST=Date.now();PBUSY=true;
+ try{var p=await DFA.profile();if(!p)return;var pm=null;if(p.role==='staff'){var r=await sb.from('staff_permissions').select('*').eq('user_id',p.id).maybeSingle();if(r.error)return;pm=r.data||{disabled:false}}
+  if(permSig(p.role,pm)!==PSIG){toast('An admin changed your access. Updating this page…');await init()}}catch(e){}finally{PBUSY=false}}
+function permWatch(){if(PWATCH)return;PWATCH=true;window.addEventListener('focus',function(){permCheck()});document.addEventListener('visibilitychange',function(){if(!document.hidden)permCheck()});setInterval(function(){permCheck(true)},3*60e3)}
 async function init(){var p=await DFA.profile();
  if(!p||(p.role!=='admin'&&p.role!=='staff')){app.innerHTML='<div class="ac-card"><h2>Not available</h2><p>This page is for site staff only. <a href="account.html">Go to your account</a>.</p></div>';return}
- ROLE=p.role;var PERMS=null;
- if(ROLE==='staff'){var sp=await sb.from('staff_permissions').select('*').eq('user_id',p.id).maybeSingle();PERMS=sp.data||{disabled:false};MONEY=!PERMS.disabled&&!!(PERMS.record_payments||PERMS.discounts_refunds);
+ ROLE=p.role;MONEY=true;var PERMS=null;
+ if(ROLE==='staff'){var sp=await sb.from('staff_permissions').select('*').eq('user_id',p.id).maybeSingle();PERMS=sp.data||{disabled:false};MONEY=!PERMS.disabled&&!!(PERMS.record_payments||PERMS.discounts_refunds);PSIG=permSig(ROLE,PERMS);permWatch();
   if(PERMS.disabled){app.innerHTML='<div class="ac-card"><h2>Staff access is off</h2><p>An admin has switched off your staff access. If you think this is a mistake, please ask an admin. <a href="account.html">Go to your account</a>.</p></div>';return}}
  await loadCourses();
  if(window.ADMPRO)PRO=window.ADMPRO({sb:sb,E:E,T:T,lab:lab,dlg:dlg,toast:toast,pk:pk,d:d,today:today,H:H,P:P,role:ROLE,perms:PERMS,me:p.id,courses:function(){return COURSES},copts:copts,mopts:mopts,waDigits:waDigits,
@@ -274,7 +281,7 @@ function cardHtml(x,PAYS){var pend=x.status==='pending';
   var foot=x.status==='active'?'<footer class="adm-cf">'+bt('rev','Revoke','revoke','outline danger')+'</footer>':'';
   return '<article class="adm-card" data-id="'+x.id+'" data-stid="'+E(x.student_id||'')+'" data-seq="'+ENRSEQ+'" data-q=""'+E([x.full_name,x.email,x.phone,x.student_id,x.batch_code,x.invoice_no,x.certificate_no].join(' ').toLowerCase())+'">'+head+'<div class="adm-secs">'+
    sec('Student','secStudent',who,bt('info','Edit student details','info','outline'))+
-   (!MONEY&&!pend?'':sec(pend?'Payment':'Fees and payments',pend?'plan':'fee',feeBody,feeBtns,'adm-sec-fee'))+
+   ((!MONEY&&!pend)||(pend&&ROLE!=='admin')?'':sec(pend?'Payment':'Fees and payments',pend?'plan':'fee',feeBody,feeBtns,'adm-sec-fee'))+
    (pend&&!L.length?'':sec('Documents','docs',docBody,docBtns))+
    (pend?'':sec('Certificate','cert',row('Number',cert,'cert'),certBtns))+'</div>'+foot+'</article>'}
 function wireCards(B,rows,PAYS,filter){B.querySelectorAll('[data-plan]').forEach(function(p){var card=p.closest('.adm-card'),dd=p.closest('dd'),pw=dd.querySelector('[data-pw]'),cs=card.querySelector('[data-c]'),ss=card.querySelector('[data-s]'),ed=null;
@@ -366,7 +373,7 @@ async function enr(filter,keepFocus){if(typeof filter==='string'&&filter)ST.filt
  if(seq!==ENRSEQ)return;
  var FILTERS=['all','pending','active','fee pending','overdue','expired','revoked','test'];if(FILTERS.indexOf(filter)<0)FILTERS.push(filter);
  var h=PRO?(await barP)+'<select id="enf" hidden aria-hidden="true" tabindex="-1" title="Current filter (internal)">'+FILTERS.map(function(s){return '<option'+(s===filter?' selected':'')+'>'+s+'</option>'}).join('')+'</select>'
-  :'<div class="adm-bar"><label>'+lab('show','Show')+' <select id="enf"'+T('show')+'>'+['all','pending','active','fee pending','expired','revoked'].map(function(s){return '<option'+(s===filter?' selected':'')+'>'+s+'</option>'}).join('')+'</select></label><input type="search" id="enq" class="adm-q" placeholder="Search name, email, ID, batch, invoice" aria-label="Search students"'+T('search')+'><span data-cnt="found" data-t="'+r.data.length+' found">'+r.data.length+' found</span><button type="button" class="btn outline sm" id="enadd"'+T('add')+'>Add student</button></div><div id="enform"></div>';
+  :'<div class="adm-bar"><label>'+lab('show','Show')+' <select id="enf"'+T('show')+'>'+['all','pending','active','fee pending','expired','revoked'].map(function(s){return '<option'+(s===filter?' selected':'')+'>'+s+'</option>'}).join('')+'</select></label><input type="search" id="enq" class="adm-q" placeholder="Search name, email, ID, batch'+(MONEY?', invoice':'')+'" aria-label="Search students"'+T('search')+'><span data-cnt="found" data-t="'+r.data.length+' found">'+r.data.length+' found</span><button type="button" class="btn outline sm" id="enadd"'+T('add')+'>Add student</button></div><div id="enform"></div>';
  if(seq!==ENRSEQ)return;
  h+=r.data.length?'<div class="adm-cards">'+r.data.map(function(x){return cardHtml(x,PAYS)}).join('')+'</div>':'<p class="adm-mut adm-empty0">'+(ST.q?'No student matches “'+E(ST.q)+'”. Check the spelling or clear the search.':'Nothing here.')+'</p>';
   if(PRO&&total>ST.size)h+=PRO.pager(ST,total,Math.max(1,Math.ceil(total/ST.size)),'bottom');

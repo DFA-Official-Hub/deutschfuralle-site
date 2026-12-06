@@ -113,7 +113,7 @@ assert.ok(!direct(adm).concat(direct(pro)).some((s) => /enadd|data-p=export|data
   assert.ok(/presets could not be loaded/.test(dlg), 'a failed load still explains itself and keeps None usable'); }
 // ---- 8. cache versions
 const html = rd('admin.html');
-assert.ok(html.includes('dfa-admin-pro.css?v=7') && html.includes('dfa-admin-pro.js?v=13') && html.includes('dfa-admin.js?v=59') && html.includes('dfa-auth.js?v=47'));
+assert.ok(html.includes('dfa-admin-pro.css?v=7') && html.includes('dfa-admin-pro.js?v=14') && html.includes('dfa-admin.js?v=60') && html.includes('dfa-auth.js?v=47'));
 
 // ---- 9. a link can only ever be exchanged as an invite (the page ignores a type in the URL)
 { const t = page('?mode=invite&token_hash=HASH456&type=recovery'); await flush();
@@ -123,15 +123,16 @@ assert.ok(html.includes('dfa-admin-pro.css?v=7') && html.includes('dfa-admin-pro
 // ---- 10. Accounts: Resend invite is shown only on pending invites, confirms, and never receives a link back
 { const acc = pro.slice(pro.indexOf('async function accountsTab'), pro.indexOf('function staffInviteDlg'));
   assert.ok(/a\.pending_invite\?' <span class="adm-tag"'\+T\('invitePending'\)\+'>Invite pending<\/span>'/.test(acc), 'Invite pending tag');
-  assert.ok(/a\.pending_invite\?'<button type="button" class="btn outline sm" data-ac="resend"'\+T\('inviteResend'\)\+'>Resend invite<\/button>'/.test(acc), 'Resend invite button is gated on pending_invite');
+  assert.ok(/a\.pending_invite\?'<button type="button" class="btn outline sm" data-ac="resend"'\+T\('inviteResend'\)\+'>Resend invite<\/button><small class="adm-mut adm-blk" data-rmsg/.test(acc), 'Resend invite button is gated on pending_invite');
   assert.ok(/inv\('pro_staff_invite_resend',\{user_id:u\}\)/.test(acc));
   assert.ok(/confirm\('Send a new invite email to '\+\(a\.full_name\|\|a\.username\|\|'this person'\)\+'\?\\n\\nThe previous link will stop working\.'\)/.test(acc));
-  assert.ok(/toast\('A new invite email is on its way\.'\)/.test(acc));
+  assert.ok(/toast\('New invite sent\. The earlier link no longer works\.'\)/.test(acc)); // R6: clearer success text, shown only after ok
   assert.ok(!/token_hash|hashed_token|action_link/.test(acc), 'the Accounts UI never touches the link'); }
 { const fn = rd('supabase/functions/admission/pro.ts');
   const inv = fn.slice(fn.indexOf('a === "pro_staff_invite"'), fn.indexOf('a === "pro_staff_invite_resend"'));
   assert.ok(/This email already has an invite\. Use Resend invite on their row in the list below\./.test(inv));
   const rs = fn.slice(fn.indexOf('a === "pro_staff_invite_resend"'), fn.indexOf('a === "pro_staff_perms"'));
-  assert.ok(/return json\(\{ ok: true, resent: true \}\)/.test(rs) && !/tokenHash|hashed_token|link/.test(rs.split('return json({ ok: true, resent: true })')[1] || 'return json({ ok: true, resent: true })'), 'resend response has no link'); }
+  const okLine = rs.split('\n').filter((l) => /return json\(\{ ok: true/.test(l)).join('\n'); // R6: ok also carries sent_at (a time), never a link
+  assert.ok(/return json\(\{ ok: true, resent: true, sent_at: at, previous_invite_replaced: true \}\)/.test(okLine) && !/tokenHash|hashed_token|link|token/i.test(okLine), 'resend response has no link'); }
 
 console.log('staff-onboarding-r4-ui: all checks passed');

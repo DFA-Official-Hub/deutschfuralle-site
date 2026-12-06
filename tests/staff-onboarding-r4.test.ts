@@ -352,7 +352,7 @@ Deno.test("R4 no pro.ts action passes a raw database message to the browser", ()
 Deno.test("R6-1: Resend proves the old link is replaced (token fingerprint changes) or sends nothing", async () => {
   mails.length = 0; setInviteMailer(goodMailer);
   { const db = resendDb(); const r = await resend(db); const b = await r!.json();
-    assertEquals([r!.status, b.ok, b.old_link_replaced], [200, true, true]); assert(typeof b.sent_at === "string"); assertEquals(mails.length, 1);
+    assertEquals([r!.status, b.ok, b.previous_invite_replaced], [200, true, true]); assert(typeof b.sent_at === "string"); assertEquals(mails.length, 1);
     assertMatch(acts(db)[0].summary, /the earlier link no longer works/); }
   // generateLink "worked" but the stored token did not change: the old link would still open -> nothing is sent
   mails.length = 0;
