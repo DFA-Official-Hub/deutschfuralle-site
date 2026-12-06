@@ -142,6 +142,7 @@ Deno.test("F4: pro_email_log hides receipt, reminder and adjustment mails (and r
 Deno.test("F5: invoice_no and 'Receipt N' items are hidden from non-money staff", async () => {
   const s = stripMoney({ id: 1, full_name: "TEST A", invoice_no: "INV-2026-0001", last_docs_sent_items: "admission, receipt, Fee receipt INV-2026-0002, Receipt 2, certificate" });
   assertFalse("invoice_no" in s); assertEquals(s.last_docs_sent_items, "admission, certificate");
+  assertEquals(s.has_docs, true, "documents buttons still know the student has documents"); assertEquals(stripMoney({ invoice_no: null }).has_docs, false);
   assertEquals(stripMoney({ last_docs_sent_items: "receipt" }).last_docs_sent_items, null);
   assertEquals(mailItemsNoMoney(["Receipt 1", "receipt:INV-1", "admission", "reminder"]), ["admission"]);
   const d = docsNoMoney({ ok: true, invoice_no: "INV-2026-0001", admission: true, receipt: true, ready: true, jobs: [{ kind: "admission" }, { kind: "receipt" }], built: "INV-2026-0002", items: ["admission", "receipt"] });

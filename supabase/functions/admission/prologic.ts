@@ -303,7 +303,8 @@ export const MONEY_SORTS = new Set(["due_date.asc", "balance_due.desc"]);
 export function stripMoney<T extends Record<string, any>>(row: T): T {
   const o: Record<string, any> = { ...row };
   for (const k of MONEY_ENR_FIELDS) delete o[k];
-  // F5: invoice numbers and "Fee receipt N" items say that (and when) someone paid
+  // F5: invoice numbers and "Fee receipt N" items say that (and when) someone paid; has_docs keeps the documents buttons working
+  if ("invoice_no" in o) o.has_docs = !!o.invoice_no;
   delete o.invoice_no;
   if (typeof o.last_docs_sent_items === "string") o.last_docs_sent_items = mailItemsNoMoney(o.last_docs_sent_items.split(/,\s*/)).join(", ") || null;
   return o as T;
