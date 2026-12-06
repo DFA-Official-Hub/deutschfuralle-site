@@ -43,6 +43,10 @@ details.adm-more>summary::-webkit-details-marker{display:none}
 .btn.danger,button.danger{border-color:#d04545;color:#a32020}
 .btn.danger:not(.outline){background:#b42318;color:#fff;border-color:#b42318}
 .btn.danger:disabled{opacity:.45}
+/* R8b: disabled admin buttons must look disabled (Save/Cancel used to keep full opacity) */
+#adm-app .btn:disabled,.adm-dlg .btn:disabled,#adm-app button:disabled,.adm-dlg button:disabled{opacity:.45;cursor:not-allowed}
+#adm-app .btn:disabled:hover,.adm-dlg .btn:disabled:hover{transform:none;box-shadow:none}
+
 .adm-mask{border:0;background:#f1f4f2;border-radius:6px;padding:1px 6px;font:inherit;cursor:pointer;color:inherit;letter-spacing:.02em}
 .adm-mask.on{background:#fff7d6}
 .adm-tagchip{display:inline-block;padding:1px 8px;margin:0 4px 4px 0;border-radius:999px;background:#e6f2ea;color:#1d4f30;font-size:.75rem;font-weight:700}
