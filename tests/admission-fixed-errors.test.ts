@@ -1,6 +1,6 @@
 // deno test tests/admission-fixed-errors.test.ts — the admission function never sends raw database / provider text to the browser or the automation scripts.
 import { assert, assertEquals, assertFalse, assertMatch, assertStringIncludes } from "jsr:@std/assert@1";
-import { SAFE, dbMessage, errText, logServerError, safe } from "../supabase/functions/admission/safeerr.ts";
+import { SAFE, dbMessage, errText, logServerError, maskEmail, maskEmailsIn, safe } from "../supabase/functions/admission/safeerr.ts";
 
 const src = Deno.readTextFileSync(new URL("../supabase/functions/admission/index.ts", import.meta.url));
 const RAW = 'duplicate key value violates unique constraint "enrollments_email_key" (relation "public.enrollments", column "email")';
@@ -29,6 +29,10 @@ Deno.test("safe(): logs the real error as one JSON line, returns only the fixed 
 Deno.test("logging can never break a request (circular objects, null)", () => {
   const c: any = {}; c.self = c; c.message = "m";
   captured(() => { logServerError("a", c); logServerError("a", null); logServerError("a", undefined); });
+  const extra: any = { email: "ali.khan@gmail.com" }; extra.self = extra;
+  const { lines } = captured(() => logServerError("a", "x", extra));
+  assertEquals(lines[0].email, "a***@gmail.com");
+  assertEquals(lines[0].self, { email: "a***@gmail.com", self: "[circular]" });
   assertEquals(errText(null), ""); assertEquals(errText({ message: "z" }), "z");
 });
 Deno.test("dbMessage(): a human 'DFA: …' check message (23514) is kept without the prefix; everything else is the fixed text", () => {
@@ -85,7 +89,39 @@ Deno.test("index.ts: payment warnings are fixed sentences; the 'could not be rem
   assertMatch(src, /logServerError\("record_payment", del\.error/);
   assertFalse(/del\.error\.message/.test(src));
 });
-Deno.test("index.ts: the raw text is still kept where staff read it (email log / docs_error / doc_jobs), not in responses", () => {
+Deno.test("index.ts: email_log and doc_jobs.last_error may keep the raw text; enrollments.docs_error (student-readable) only gets a fixed sentence", () => {
   assertMatch(src, /logMail\(db, e, kind, items, "error", by, String\(\(x as Error\)\.message \|\| x\)\)/);
-  assertMatch(src, /update\(\{ docs_error: m \}\)/);
+  assertMatch(src, /last_error: err/);
+  assertFalse(/docs_error:\s*(m|err)\b/.test(src), "docs_error must not be written from the raw catch value");
+  assertMatch(src, /docs_error: SAFE\.doc/);
+  assertMatch(src, /docs_error: SAFE\[kind === "receipt" \? "receipt" : "admissionForm"\]/);
+});
+
+Deno.test("maskEmail: first letter + *** + domain, leaves other text alone", () => {
+  assertEquals(maskEmail("ali.khan@gmail.com"), "a***@gmail.com");
+  assertEquals(maskEmail("A@x.co"), "A***@x.co");
+  assertEquals(maskEmail("contact.deutschfuralle+qastaff@gmail.com"), "c***@gmail.com");
+  assertEquals(maskEmail("Sending failed: 550 5.1.1 <ali.khan@gmail.com>: mailbox unknown"), "Sending failed: 550 5.1.1 <a***@gmail.com>: mailbox unknown");
+  assertEquals(maskEmail("to bob@school.edu and ann@school.edu"), "to b***@school.edu and a***@school.edu");
+  assertEquals(maskEmail("no address here, or a @ b.c, or user@localhost"), "no address here, or a @ b.c, or user@localhost");
+  assertEquals(maskEmail(""), "");
+});
+Deno.test("maskEmailsIn walks strings in objects and arrays", () => {
+  assertEquals(maskEmailsIn("x"), "x");
+  assertEquals(maskEmailsIn({ to: "Ali.Khan@Example.COM", n: 1, nested: { m: "cc: ali.khan@gmail.com" }, list: ["ok", "ann@x.co.uk"] }), { to: "A***@Example.COM", n: 1, nested: { m: "cc: a***@gmail.com" }, list: ["ok", "a***@x.co.uk"] });
+});
+Deno.test("logServerError masks emails in the message and in extra fields, and never logs the raw address", () => {
+  const { lines } = captured(() => logServerError("resend_docs", { code: 550, message: "Resend 422: ali.khan@gmail.com bounced" }, { email: "ali.khan@gmail.com", step: "send" }));
+  assertEquals(lines.length, 1);
+  assertEquals(lines[0].message, "Resend 422: a***@gmail.com bounced");
+  assertEquals(lines[0].email, "a***@gmail.com");
+  assertEquals(lines[0].step, "send");
+  assertEquals(lines[0].action, "resend_docs");
+  const raw = JSON.stringify(lines[0]);
+  assertFalse(/ali\.khan/i.test(raw), raw);
+  // safe() uses the same logger
+  const r = captured(() => safe("welcome", new Error("Sending failed: 550 <sara.khan@example.com>"), "sending"));
+  assertEquals(r.out, SAFE.sending);
+  assertEquals(r.lines[0].message, "Sending failed: 550 <s***@example.com>");
+  assertFalse(/sara\.khan/i.test(JSON.stringify(r.lines)));
 });

@@ -40,9 +40,33 @@ export function errText(e: unknown): string {
   if (e && typeof e === "object" && "message" in e) return String((e as { message?: unknown }).message ?? "");
   return String(e ?? "");
 }
-/** One JSON line on the function log. Never throws. */
+/** alice@example.com → a***@example.com. Leaves non-address text alone. */
+export function maskEmail(text: string): string {
+  return String(text).replace(/\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b/g, (addr) => {
+    const at = addr.lastIndexOf("@");
+    return (addr.charAt(0) || "*") + "***@" + addr.slice(at + 1);
+  });
+}
+/** Walk strings in a JSON-like value and mask any email addresses. Cycle-safe; never throws. */
+export function maskEmailsIn(v: unknown, seen?: WeakSet<object>): unknown {
+  if (typeof v === "string") return maskEmail(v);
+  if (Array.isArray(v)) {
+    if (seen?.has(v)) return "[circular]";
+    const s = seen || new WeakSet(); s.add(v);
+    return v.map((x) => maskEmailsIn(x, s));
+  }
+  if (v && typeof v === "object") {
+    if (seen?.has(v as object)) return "[circular]";
+    const s = seen || new WeakSet(); s.add(v as object);
+    const o: Record<string, unknown> = {};
+    try { for (const [k, val] of Object.entries(v as Record<string, unknown>)) o[k] = maskEmailsIn(val, s); } catch (_) { return "[unreadable]"; }
+    return o;
+  }
+  return v;
+}
+/** One JSON line on the function log. Emails in the payload are masked. Never throws. */
 export function logServerError(action: string, e: unknown, extra: Record<string, unknown> = {}): void {
-  try { console.error(JSON.stringify({ ev: "admission_error", action, code: (e as { code?: unknown } | null)?.code ?? null, message: errText(e).slice(0, 500), ...extra })); } catch (_) { /* logging must never break a request */ }
+  try { console.error(JSON.stringify(maskEmailsIn({ ev: "admission_error", action, code: (e as { code?: unknown } | null)?.code ?? null, message: errText(e).slice(0, 500), ...extra }))); } catch (_) { /* logging must never break a request */ }
 }
 /** Log the real error, return the fixed text for the browser. */
 export function safe(action: string, e: unknown, key: SafeKey, extra: Record<string, unknown> = {}): string {
