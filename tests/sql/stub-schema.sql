@@ -15,7 +15,8 @@ create or replace function auth.jwt() returns jsonb language sql stable as $$ se
 grant usage on schema auth to anon, authenticated, service_role;
 grant execute on all functions in schema auth to anon, authenticated, service_role;
 create schema if not exists private;
-grant usage on schema private to authenticated, service_role;
+-- like production: service_role has NO usage on schema private (edge functions must never depend on it)
+grant usage on schema private to authenticated;
 create table if not exists private.counters (kind text, yr int, n int not null default 0, primary key (kind, yr));
 create or replace function private.next_no(p_kind text, p_yr integer) returns integer language sql security definer set search_path to '' as $$
   insert into private.counters as c (kind, yr, n) values (p_kind, p_yr, 1) on conflict (kind, yr) do update set n = c.n + 1 returning n; $$;

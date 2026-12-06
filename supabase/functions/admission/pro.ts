@@ -1,6 +1,6 @@
 // Admin portal upgrade (WD-3): actions behind the "pro_" prefix, plus the activity log writer used by index.ts.
 // Every caller is already signed in, confirmed and admin/staff (index.ts checks that and allowed() before calling).
-import { cleanRef, applyDiscount, undoDiscount, planDue, parseOffsets, offsetsError, nextReminder, isPaused, proofPath, proofPathOk, PROOF_TYPES, PROOF_MAX, dashboard, staffRow, staffPay, addStudentRow, searchOr, confirmOk, sameJson, STAFF_MAIL_ERR, STAFF_ENR_COLS, STAFF_PAY_COLS, allowed, denyMessage, PERM_KEYS, parsePerms, emptyPerms, type Role, type StaffPerms } from "./prologic.ts";
+import { cleanRef, applyDiscount, undoDiscount, planDue, parseOffsets, offsetsError, nextReminder, isPaused, proofPath, proofPathOk, PROOF_TYPES, PROOF_MAX, dashboard, staffRow, staffPay, addStudentRow, searchOr, confirmOk, sameJson, STAFF_MAIL_ERR, STAFF_ENR_COLS, STAFF_PAY_COLS, allowed, denyMessage, batchLabel, PERM_KEYS, STAFF_PRESETS, applyPreset, parsePerms, emptyPerms, type Role, type StaffPerms } from "./prologic.ts";
 import { method as payMethod, type Inst } from "./plan.ts";
 import { testConfirmOk, testConfirmWord, expectSidOk, actorLabel, activityKind, proofBytesOk, PROOF_MIN, adjustmentMail } from "./prologic.ts";
 
@@ -100,13 +100,17 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     rows = rows.slice(0, lim);
     const eids = [...new Set(rows.map((x: any) => x.enrollment_id).filter(Boolean))];
     const aids = [...new Set(rows.map((x: any) => x.actor).filter(Boolean))];
-    const [enR, prR] = await Promise.all([
+    // class saves are about a whole batch, not one student: show "Batch: CODE (N students)" in the Student column
+    const bids = [...new Set(rows.filter((x: any) => x.action === "attendance_saved").map((x: any) => Number(x.details?.batch_id)).filter((n: number) => n > 0))];
+    const [enR, prR, bR] = await Promise.all([
       eids.length ? db.from("enrollments").select("id,full_name,student_id").in("id", eids) : { data: [] },
       aids.length ? db.from("profiles").select("id,username,full_name").in("id", aids) : { data: [] },
+      bids.length ? db.from("batches").select("id,code").in("id", bids) : { data: [] },
     ]);
+    const bcode = new Map<number, string>(((bR as any).data || []).map((b: any) => [Number(b.id), String(b.code)] as [number, string]));
     const en = new Map(((enR as any).data || []).map((e: any) => [e.id, e]));
     const who = new Map(((prR as any).data || []).map((p: any) => [p.id, actorLabel(p)]));
-    return json({ ok: true, rows: rows.map(({ actor, ...x }: any) => ({ ...x, actor_name: (actor && who.get(actor)) || x.actor_name, student: en.get(x.enrollment_id) || null })), more: rows.length === lim });
+    return json({ ok: true, rows: rows.map(({ actor, ...x }: any) => ({ ...x, actor_name: (actor && who.get(actor)) || x.actor_name, student: en.get(x.enrollment_id) || null, ...(x.action === "attendance_saved" ? { batch: batchLabel(x, bcode) } : {}) })), more: rows.length === lim });
   }
 
   // ---- staff lists (B2): masked contacts, no student details, no files -----------------------------
@@ -455,11 +459,19 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     ctx.pingSheets?.();
     return json({ ok: true, deleted: es.length, files: removed });
   }
+  if (a === "pro_staff_presets") {
+    // one source of truth for the preset picker: the same values the server writes (admin only: not in ACTION_PERM)
+    const presets: Record<string, StaffPerms> = { none: applyPreset("none") };
+    for (const k of Object.keys(STAFF_PRESETS)) presets[k] = applyPreset(k);
+    return json({ ok: true, keys: PERM_KEYS, presets });
+  }
   if (a === "pro_staff_invite") {
     const email = String(body.email || "").trim().toLowerCase();
     const name = String(body.full_name || "").trim().slice(0, 100);
+    const preset = String(body.preset || "none").trim() || "none";
     if (!name || name.length < 2) return json({ error: "Enter the staff member's name." }, 400);
     if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(email) || email.length > 120) return json({ error: "Enter a valid email address." }, 400);
+    if (preset !== "none" && !Object.prototype.hasOwnProperty.call(STAFF_PRESETS, preset)) return json({ error: "Pick None, Teacher or Front desk." }, 400);
     // already has a login? don't invite again — the admin can change the role on the list
     for (let page = 1; page <= 20; page++) {
       const r = await db.auth.admin.listUsers({ page, perPage: 200 });
@@ -471,11 +483,24 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     if (inv.error) return json({ error: "Could not send the invite. Try again." }, 400);
     const id = inv.data?.user?.id;
     if (!id) return json({ error: "Could not create the account. Try again." }, 400);
-    // invite creates the auth user (and handle_new_user creates the profile). Promote to staff (all perms off).
+    // The invite creates the auth user (and handle_new_user the profile). Promote to staff; the DB gives them an all-off permissions row.
+    // This runs as service_role: it must never need schema private (see migration 20261125220000).
     const up = await db.from("profiles").update({ role: "staff", full_name: name }).eq("id", id);
-    if (up.error) return json({ error: up.error.message }, 400);
-    await logActivity(db, uid, null, "staff_invited", `Invited ${name} as staff (all permissions off)`, { user_id: id });
-    return json({ ok: true, id, invited: true });
+    if (up.error) {
+      // don't leave a half-made login behind: remove the account this call just created
+      let cleaned = true; try { const d = await db.auth.admin.deleteUser(id); if (d?.error) cleaned = false; } catch (_) { cleaned = false; }
+      await logActivity(db, uid, null, "staff_invite_failed", `Invite for ${name} failed${cleaned ? " (nothing was kept)" : " (login left behind, remove it in Accounts)"}`, { user_id: id });
+      return json({ error: "Could not set up the staff account. Try again." + (cleaned ? "" : " A login was left behind: find it in Accounts.") }, 500);
+    }
+    const perms = applyPreset(preset);
+    let presetOk = true;
+    if (preset !== "none") {
+      const pu = await db.from("staff_permissions").upsert({ user_id: id, updated_at: new Date().toISOString(), updated_by: uid, disabled: false, ...Object.fromEntries(PERM_KEYS.map((k) => [k, perms[k]])) });
+      presetOk = !pu.error;
+    }
+    const label = preset === "teacher" ? "Teacher" : preset === "front_desk" ? "Front desk" : "none";
+    await logActivity(db, uid, null, "staff_invited", presetOk ? `Invited ${name} as staff (preset: ${label}${preset === "none" ? ", all permissions off" : ""})` : `Invited ${name} as staff (all permissions off; preset ${label} could not be saved)`, { user_id: id, preset, perms: presetOk ? perms : emptyPerms() });
+    return json({ ok: true, id, invited: true, preset: presetOk ? preset : "none", perms: presetOk ? perms : emptyPerms(), ...(presetOk ? {} : { warning: "Invite sent, but the preset could not be saved. Open Permissions to set it." }) });
   }
   if (a === "pro_staff_perms") {
     const target = String(body.user_id || "");

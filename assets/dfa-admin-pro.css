@@ -13,6 +13,9 @@
 @keyframes admsk{to{background-position:-200% 0}}
 @media (prefers-reduced-motion:reduce){.adm-skel div{animation:none}}
 #adm-body.adm-busy{opacity:.55;pointer-events:none;transition:opacity .15s}
+/* QA3: the search box stays usable (and undimmed) while the list redraws, so typing is never blocked */
+#adm-body.adm-busy #enq{pointer-events:auto}
+.adm-batch{font-weight:600}
 /* filter chips + list bar + pager */
 .adm-chips{display:flex;gap:6px;overflow-x:auto;scrollbar-width:none;padding:2px 0 8px;margin:0 0 6px}
 .adm-chips::-webkit-scrollbar{display:none}

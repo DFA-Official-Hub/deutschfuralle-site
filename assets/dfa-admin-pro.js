@@ -41,6 +41,7 @@ Object.assign(H,{
  exportBtn:'Download students, payments, accounts, discounts/refunds or attendance as an Excel or CSV file.',
  addStaff:'Invite a new staff member by name and email. They get a set-password email. You then choose what they are allowed to do. No password is shown here.',
  staffName:'The staff member\'s name, as it should appear in the activity log.',
+ presetPick:'Teacher and Front desk switch on a ready-made set of permissions. None / custom starts with everything off. You can change it later under Permissions.',
  staffEmail:'The email they will use to sign in. An invite is sent to this address.',
  staffPerms:'Choose what this staff member may do. Everything is off until you switch it on. Changes are saved in the activity log.',
  presetTeacher:'Switch on student list, batches, attendance, notes and tags. Everything else stays off.',
@@ -202,7 +203,8 @@ function pager(ST,total,pages,pos){if(total<=ST.size&&pos==='top')return '';retu
 /** Wires chips, search (debounced), sort, filters, pager. go(patch) re-runs the list. */
 function wireBar(B,ST,go){var tm=null;
  B.querySelectorAll('[data-chip]').forEach(function(b){b.onclick=function(){go({filter:b.dataset.chip,page:0})}});
- var q=B.querySelector('#enq');if(q){q.oninput=function(){clearTimeout(tm);tm=setTimeout(function(){go({q:q.value.trim(),page:0},true)},350)};q.onkeydown=function(e){if(e.key==='Enter'){clearTimeout(tm);go({q:q.value.trim(),page:0},true)}}}
+ var q=B.querySelector('#enq');if(q){/* QA3: one timer per box (survives a re-draw), no re-draw when the text did not change, no re-draw mid-composition */
+  q.oninput=function(e){clearTimeout(q._tm);if(e&&e.isComposing)return;q._tm=setTimeout(function(){if(q.value.trim()===ST.q)return;go({q:q.value.trim(),page:0},true)},400)};q.oncompositionend=function(){q.oninput()};q.onkeydown=function(e){if(e.key==='Enter'){clearTimeout(q._tm);go({q:q.value.trim(),page:0},true)}}}
  [['#ens','sort'],['#enb','batch'],['#ent','tag']].forEach(function(p){var s=B.querySelector(p[0]);if(s)s.onchange=function(){var o={page:0};o[p[1]]=s.value;go(o)}});
  B.querySelectorAll('[data-pg]').forEach(function(b){b.onclick=function(){go({page:Math.max(0,ST.page+ +b.dataset.pg)});scrollTo({top:0,behavior:'smooth'})}});
  B.querySelectorAll('[data-size]').forEach(function(s){s.onchange=function(){go({size:+s.value,page:0})}});
@@ -351,7 +353,7 @@ function adjustDlg(x,after){var net=(x.amount_paid||0)-0;
  function upd(){var k=f.kind.value,a=Math.round(+f.amount.value||0);f.querySelector('[data-rf]').hidden=k!=='refund';f.amount.max=k==='refund'?net:Math.max(x.balance_due||0,0);
   sm.className='adm-plan-sum';sm.innerHTML=!a?'':k==='refund'?'Refund <b>'+pk(a)+'</b>. Fee figures stay; the card shows "net received" '+pk(net-a)+'.':(a>(x.balance_due||0)?(sm.className+=' bad','More than the open balance ('+pk(x.balance_due)+'). Use a refund if money goes back.'):'Total fee '+pk(x.fee_total)+' → <b>'+pk((x.fee_total||0)-a)+'</b> · balance → <b>'+pk((x.balance_due||0)-a)+'</b>'+(Array.isArray(x.installment_plan)&&x.installment_plan.length?' · the last open installments get smaller':''))}
  f.addEventListener('input',upd);f.addEventListener('change',upd);upd();
- f.onsubmit=async function(ev){if(ev.submitter&&ev.submitter.value==='cancel')return;ev.preventDefault();if(!f.reportValidity())return;var k=f.kind.value;if(!confirm('Save this '+k+' of '+pk(f.amount.value)+'?'))return;ok.disabled=true;m.textContent='Saving…';
+ f.onsubmit=async function(ev){if(ev.submitter&&ev.submitter.value==='cancel')return;ev.preventDefault();if(!f.reportValidity())return;var k=f.kind.value;if(!confirm('Save this '+k+' of '+pk(f.amount.value)+' for '+(x.full_name||x.email||'this student')+' · '+(x.student_id||'no ID yet')+'?'))return;ok.disabled=true;m.textContent='Saving…';
   var r=await inv('pro_adjust',{id:x.id,kind:k,amount:+f.amount.value,date:f.date.value,reason:f.reason.value,approved_by:f.appr.value,method:f.method.value||undefined,reference:f.ref.value||undefined});ok.disabled=false;
   if(!r.data||!r.data.ok){m.textContent=err(r,'Could not save.');return}g.close();toast(ADJ[k]+' saved ('+r.data.adjustment.receipt_no+')');if(confirm('Open the printable receipt now?'))printAdj(x,r.data.adjustment);after()}}
 function printAdj(x,a){if(!a)return;var w=window.open('','_blank');if(!w){alert('Allow pop-ups to open the receipt.');return}
@@ -363,7 +365,7 @@ function printAdj(x,a){if(!a)return;var w=window.open('','_blank');if(!w){alert(
 
 /* ---------- activity ---------- */
 var KINDS={'':'All activity','record_payment':'Payments','payment':'Payment corrections / proofs','activate':'Payment received (activations)','adjust':'Discounts, scholarships, refunds','resend':'Documents emailed','wa_links':'WhatsApp links','cert':'Certificates','revoked':'Revokes','restored':'Restores','student':'Students added/removed','student_info':'Student details changed','note':'Notes','tags':'Tags','batch':'Batches','attendance':'Attendance (class saves and marks)','reminder':'Reminders (pause/schedule)','marked_test':'TEST marks (mark and unmark)','email_resent':'Emails sent again','test_deleted':'TEST deletions','role':'Roles','account':'Accounts','set_emails':'Settings','export':'Exports'};
-function actRows(rows,withStudent){return rows.map(function(r){return '<tr><td class="adm-nw">'+E(dt(r.created_at))+'</td><td>'+E(r.actor_name||(r.source==='audit'?'Staff':'System'))+'</td>'+(withStudent?'<td>'+(r.student?'<button type="button" class="adm-lnk" data-open="'+E(r.student.student_id||r.student.full_name||'')+'"'+T('open')+'>'+E(r.student.full_name||'')+'</button><small class="adm-mut adm-blk">'+E(r.student.student_id||'')+'</small>':'<span class="adm-mut">–</span>')+'</td>':'')+'<td>'+E(r.summary)+'</td></tr>'}).join('')}
+function actRows(rows,withStudent){return rows.map(function(r){return '<tr><td class="adm-nw">'+E(dt(r.created_at))+'</td><td>'+E(r.actor_name||(r.source==='audit'?'Staff':'System'))+'</td>'+(withStudent?'<td>'+(r.student?'<button type="button" class="adm-lnk" data-open="'+E(r.student.student_id||r.student.full_name||'')+'"'+T('open')+'>'+E(r.student.full_name||'')+'</button><small class="adm-mut adm-blk">'+E(r.student.student_id||'')+'</small>':(r.batch?'<span class="adm-batch">'+E(r.batch.text)+'</span>':'<span class="adm-mut">–</span>'))+'</td>':'')+'<td>'+E(r.summary)+'</td></tr>'}).join('')}
 async function historyDlg(x){var g=dlg('<h3>Activity · '+E(x.full_name||x.email)+'</h3><div data-h>'+skel(4)+'</div>');g.classList.add('adm-wide');var f=g.querySelector('form');f.querySelector('[value=ok]').hidden=true;f.querySelector('[value=cancel]').textContent='Close';
  var R=await Promise.all([inv('pro_activity',{id:x.id,limit:200}),inv('pro_email_log',{id:x.id,limit:50})]);var h=g.querySelector('[data-h]');if(!R[0].data||!R[0].data.ok){h.textContent=err(R[0],'Could not load the activity.');return}
  var rows=R[0].data.rows,mails=(R[1].data&&R[1].data.rows)||[];
@@ -385,7 +387,9 @@ async function openWaReminder(id){var w=window.open('','_blank');var x;
  var dig=x&&A.waDigits(x.phone);
  if(!dig){if(w)w.close();try{await navigator.clipboard.writeText(waReminder(x&&x.full_name,x&&x.balance_due,x&&x.due_date));toast('No usable mobile number. Message copied instead.')}catch(e){alert('No usable mobile number saved for this student.')}return}
  var u='https://wa.me/'+dig+'?text='+encodeURIComponent(waReminder(x.full_name,x.balance_due,x.due_date));if(w){w.opener=null;w.location=u}else window.open(u,'_blank','noopener')}
-async function mailReminder(id,btn){if(!confirm('Email the fee reminder to this student now?'))return;btn.disabled=true;var r,tries=0;do{r=await inv('resend',{id:id,items:['reminder']})}while(r.data&&r.data.retry&&++tries<5);btn.disabled=false;
+/* "Name · Student ID" of the student in the table row a button sits in */
+function rowWho(b){var tr=b&&b.closest&&b.closest('tr'),l=tr&&tr.querySelector('.adm-lnk'),sm=tr&&tr.querySelector('td small'),n=l?l.textContent.trim():'',i=sm?sm.textContent.split(' · ')[0].trim():'';return (n&&n!=='–'?n:'this student')+' · '+(i||'no ID yet')}
+async function mailReminder(id,btn){if(!confirm('Email the fee reminder to '+rowWho(btn)+' now?'))return;btn.disabled=true;var r,tries=0;do{r=await inv('resend',{id:id,items:['reminder']})}while(r.data&&r.data.retry&&++tries<5);btn.disabled=false;
  if(r.data&&r.data.ok&&r.data.email==='sent')toast('Reminder emailed');else alert(err(r,r.data&&r.data.email==='off'?'Student emails are switched off in Settings.':'Could not send.'))}
 
 /* =================================================================================================
@@ -462,7 +466,7 @@ async function attendanceDlg(b){var g=dlg('<h3>Attendance · '+E(b.code)+'</h3><
   /* QA2: one call saves the class and every mark together and writes ONE activity line for the save */
   var s1=await sb.rpc('attendance_save',{p_batch:b.id,p_date:date,p_topic:box.querySelector('[name=topic]').value.trim()||null,p_status:st,p_marks:rows});
   if(s1.error||!s1.data){ok.disabled=false;m.textContent=String(s1.error&&s1.error.message||'Could not save.').replace(/^DFA: /,'');return}
-  ok.disabled=false;m.textContent='';toast('Attendance saved for '+b.code+' on '+d(date));if(!SS.some(function(s){return s.id===s1.data.id}))SS.unshift(s1.data);SS.sort(function(a,c){return c.session_date.localeCompare(a.session_date)});pick(date)};
+  ok.disabled=false;m.textContent='';g.close();toast('Attendance saved for '+b.code+' on '+d(date))};
  pick(today())}
 
 /* =================================================================================================
@@ -568,13 +572,24 @@ var PERM_UI=[
   ['export','Export','Download lists this person can already see, as Excel or CSV.'],
   ['view_activity','Activity log','See who did what and when.']
 ];
+/* Staff presets come from the server (the same values it writes), fetched once. */
+var PRESETS=null;
+function getPresets(){if(!PRESETS)PRESETS=inv('pro_staff_presets').then(function(r){return r.data&&r.data.ok?r.data.presets:(PRESETS=null,null)}).catch(function(){PRESETS=null;return null});return PRESETS}
+var PRESET_LAB={none:'None / custom',teacher:'Teacher',front_desk:'Front desk'};
+function presetList(set){var on=PERM_UI.filter(function(x){return set&&set[x[0]]}).map(function(x){return x[1]});return on.length?on.join(', '):'nothing (every permission off)'}
 function staffInviteDlg(again){
-  var g=dlg('<h3>Add a staff member</h3><label>Name <input name="n" required maxlength="100" autocomplete="name"'+T('staffName')+'></label><label>Email <input name="e" type="email" required maxlength="120" autocomplete="email"'+T('staffEmail')+'></label><p class="adm-mut">They will get an email to set their own password. No password is shown here. After they are added, everything is off until you switch on their permissions.</p>');
-  var f=g.querySelector('form'),m=g.querySelector('.adm-dmsg'),ok=f.querySelector('[value=ok]');ok.textContent='Send invite';
-  f.onsubmit=async function(ev){if(ev.submitter&&ev.submitter.value==='cancel')return;ev.preventDefault();if(!f.reportValidity())return;ok.disabled=true;m.textContent='Sending the invite…';
-    var r=await inv('pro_staff_invite',{full_name:f.n.value.trim(),email:f.e.value.trim()});ok.disabled=false;
-    if(!(r.data&&r.data.ok)){m.textContent=err(r,'Could not send the invite.');return}
-    g.close();toast('Invite sent. Set their permissions next.');if(again)again()}
+  var g=dlg('<h3>Add a staff member</h3><label>Name <input name="n" required maxlength="100" autocomplete="name"'+T('staffName')+'></label><label>Email <input name="e" type="email" required maxlength="120" autocomplete="email"'+T('staffEmail')+'></label><label>Start with <select name="preset"'+T('presetPick')+'><option value="none" selected>'+PRESET_LAB.none+' (everything off)</option><option value="teacher">'+PRESET_LAB.teacher+'</option><option value="front_desk">'+PRESET_LAB.front_desk+'</option></select></label><p class="adm-mut" data-pdesc aria-live="polite">Everything stays off until you switch on their permissions.</p><p class="adm-mut">They will get an email to set their own password. No password is shown here. You can change their permissions any time.</p>');
+  var f=g.querySelector('form'),m=g.querySelector('.adm-dmsg'),ok=f.querySelector('[value=ok]'),pd=g.querySelector('[data-pdesc]'),P=null;ok.textContent='Send invite';
+  getPresets().then(function(x){P=x;if(!x){[].forEach.call(f.preset.options,function(o){if(o.value!=='none')o.disabled=true});pd.textContent='The presets could not be loaded. You can still add them with everything off and set permissions afterwards.';return}upd()});
+  function upd(){var k=f.preset.value;pd.textContent=k==='none'?'Everything stays off until you switch on their permissions.':(PRESET_LAB[k]+' switches on: '+presetList(P&&P[k])+'. Everything else stays off.')}
+  f.preset.onchange=upd;
+  f.onsubmit=async function(ev){if(ev.submitter&&ev.submitter.value==='cancel')return;ev.preventDefault();if(!f.reportValidity())return;m.classList.remove('adm-err');
+    var nm=f.n.value.trim(),em=f.e.value.trim(),k=f.preset.value;
+    if(!confirm('Send this staff invite?\n\nName: '+nm+'\nEmail: '+em+'\nStarts with: '+PRESET_LAB[k]+(k==='none'?' (everything off)':'\nPermissions on: '+presetList(P&&P[k]))))return;
+    ok.disabled=true;m.textContent='Sending the invite…';
+    var r=await inv('pro_staff_invite',{full_name:nm,email:em,preset:k});ok.disabled=false;
+    if(!(r.data&&r.data.ok)){m.textContent=err(r,'Could not send the invite.');m.classList.add('adm-err');return}
+    g.close();toast(r.data.warning||(k==='none'?'Invite sent. Set their permissions next.':'Invite sent with the '+PRESET_LAB[k]+' preset. You can change it under Permissions.'));if(again)again()}
 }
 function staffPermsDlg(a,again){
   var p=a.perms||{};
@@ -586,8 +601,8 @@ function staffPermsDlg(a,again){
   var g=dlg('<h3>Staff permissions</h3>'+body);g.classList.add('adm-wide');
   var f=g.querySelector('form'),m=g.querySelector('.adm-dmsg'),ok=f.querySelector('[value=ok]');ok.textContent='Save';
   function apply(set){PERM_UI.forEach(function(x){var i=f.elements[x[0]];if(i)i.checked=!!set[x[0]]})}
-  f.querySelectorAll('[data-pre]').forEach(function(b){b.onclick=function(ev){ev.preventDefault();var n=b.dataset.pre;if(n==='clear'){apply({});return}
-    var set={};(n==='teacher'?['view_students','batches','attendance','notes_tags']:['view_students','see_contacts','edit_student_info','add_students','record_payments','open_payment_slips','notes_tags','reminders','documents_emails']).forEach(function(k){set[k]=true});apply(set)}});
+  f.querySelectorAll('[data-pre]').forEach(function(b){b.onclick=async function(ev){ev.preventDefault();var n=b.dataset.pre;if(n==='clear'){apply({});return}
+    var P=await getPresets();if(!P||!P[n]){m.textContent='The preset could not be loaded. Switch the permissions on by hand.';m.classList.add('adm-err');return}m.classList.remove('adm-err');m.textContent='';apply(P[n])}});
   f.onsubmit=async function(ev){if(ev.submitter&&ev.submitter.value==='cancel')return;ev.preventDefault();ok.disabled=true;m.textContent='Saving…';
     var perms={};PERM_UI.forEach(function(x){perms[x[0]]=!!(f.elements[x[0]]&&f.elements[x[0]].checked)});
     var r=await inv('pro_staff_perms',{user_id:a.id,perms:perms,disabled:!!(f.elements.disabled&&f.elements.disabled.checked)});ok.disabled=false;
