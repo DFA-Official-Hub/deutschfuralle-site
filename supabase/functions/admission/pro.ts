@@ -1,6 +1,6 @@
 // Admin portal upgrade (WD-3): actions behind the "pro_" prefix, plus the activity log writer used by index.ts.
 // Every caller is already signed in, confirmed and admin/staff (index.ts checks that and allowed() before calling).
-import { cleanRef, applyDiscount, undoDiscount, planDue, parseOffsets, offsetsError, nextReminder, isPaused, proofPath, proofPathOk, PROOF_TYPES, PROOF_MAX, dashboard, staffRow, staffPay, canSeeMoney, stripMoney, MONEY_FILTERS, MONEY_SORTS, dashboardNoMoney, reminderRowNoMoney, isMoneyActivity, addStudentRow, searchOr, confirmOk, sameJson, STAFF_MAIL_ERR, STAFF_ENR_COLS, STAFF_PAY_COLS, allowed, denyMessage, batchLabel, PERM_KEYS, STAFF_PRESETS, applyPreset, parsePerms, emptyPerms, type Role, type StaffPerms } from "./prologic.ts";
+import { cleanRef, applyDiscount, undoDiscount, planDue, parseOffsets, offsetsError, nextReminder, isPaused, proofPath, proofPathOk, PROOF_TYPES, PROOF_MAX, dashboard, staffRow, staffPay, canSeeMoney, mailRowsNoMoney, stripMoney, MONEY_FILTERS, MONEY_SORTS, dashboardNoMoney, reminderRowNoMoney, isMoneyActivity, addStudentRow, searchOr, confirmOk, sameJson, STAFF_MAIL_ERR, STAFF_ENR_COLS, STAFF_PAY_COLS, allowed, denyMessage, batchLabel, PERM_KEYS, STAFF_PRESETS, applyPreset, parsePerms, emptyPerms, type Role, type StaffPerms } from "./prologic.ts";
 import { method as payMethod, type Inst } from "./plan.ts";
 import { testConfirmOk, testConfirmWord, expectSidOk, actorLabel, activityKind, proofBytesOk, PROOF_MIN, adjustmentMail, inviteLink, staffInviteMail, FIXED_ERR, INVITE_RESEND_MS } from "./prologic.ts";
 import { SITE } from "./templates.ts";
@@ -47,6 +47,12 @@ function adjErr(json: Ctx["json"], e: { code?: string; message?: string }): Resp
 async function metaOf(db: any, ids: number[]): Promise<Map<number, any>> {
   if (!ids.length) return new Map();
   const r = (await db.from("student_meta").select("*").in("enrollment_id", ids)).data || [];
+  return new Map<number, any>(r.map((m: any) => [m.enrollment_id, m]));
+}
+/** F1: the reminder pause lives in student_fee_pause (money-gated), not in student_meta. */
+async function pauseOf(db: any, ids: number[]): Promise<Map<number, any>> {
+  if (!ids.length) return new Map();
+  const r = (await db.from("student_fee_pause").select("enrollment_id,reminders_paused,reminders_paused_until,pause_reason").in("enrollment_id", ids)).data || [];
   return new Map<number, any>(r.map((m: any) => [m.enrollment_id, m]));
 }
 async function testIds(db: any): Promise<Set<number>> {
@@ -118,7 +124,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
       }
     }
     // R5 money gate: payments, activations, corrections, plans, discounts and refunds are left out without money access
-    if (!canSeeMoney(role, ctx.perms)) rows = rows.filter((x: any) => !isMoneyActivity(x.action));
+    if (!canSeeMoney(role, ctx.perms)) rows = rows.filter((x: any) => !isMoneyActivity(x.action, x.summary));
     rows.sort((x: any, y: any) => String(y.created_at).localeCompare(String(x.created_at)));
     rows = rows.slice(0, lim);
     const eids = [...new Set(rows.map((x: any) => x.enrollment_id).filter(Boolean))];
@@ -169,7 +175,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     let q = db.from("enrollments").select(STAFF_ENR_COLS, { count: "exact" }); q = flt(q, String(body.filter || "all")); if (ids) q = q.in("id", ids);
     if (Array.isArray(body.ids)) q = q.in("id", body.ids.map(Number).filter((x: number) => x > 0).slice(0, 500));
     const v = String(body.q || "").replace(/[,()*%\\]/g, " ").trim().slice(0, 60);
-    if (v) q = q.or(searchOr(v, role));
+    if (v) q = q.or(searchOr(v, role, money));
     if (body.batch === "none") q = q.is("batch_id", null); else if (Number(body.batch) > 0) q = q.eq("batch_id", Number(body.batch));
     if (Array.isArray(body.status) && body.status.length) q = q.in("status", body.status.map(String).slice(0, 5));
     const SORT = ["created_at.desc", "created_at.asc", "full_name.asc", "due_date.asc", "balance_due.desc"];
@@ -239,13 +245,13 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const [offR, emR, rowsR] = await Promise.all([db.from("site_settings").select("value").eq("key", "reminder_offsets").maybeSingle(), db.from("site_settings").select("value").eq("key", "send_emails").maybeSingle(), db.from("enrollments").select("id,full_name,student_id,email,status,balance_due,due_date,reminder_stage,installment_plan,amount_paid").in("status", ["active", "expired"]).gt("balance_due", 0).order("due_date", { ascending: true, nullsFirst: false }).limit(1000)]);
     const offs = parseOffsets(offR.data?.value), emails = emR.data?.value === "on", rows = rowsR.data || [];
     const ids = rows.map((e: any) => e.id);
-    const [meta, logsR] = await Promise.all([metaOf(db, ids), ids.length ? db.from("email_log").select("enrollment_id,kind,status,delivery,created_at").in("enrollment_id", ids).like("kind", "reminder%").order("created_at", { ascending: false }).limit(3000) : Promise.resolve({ data: [] })]);
+    const [meta, pause, logsR] = await Promise.all([metaOf(db, ids), pauseOf(db, ids), ids.length ? db.from("email_log").select("enrollment_id,kind,status,delivery,created_at").in("enrollment_id", ids).like("kind", "reminder%").order("created_at", { ascending: false }).limit(3000) : Promise.resolve({ data: [] })]);
     const logs = (logsR as any).data || [];
     const last = new Map<number, any>(); for (const l of logs) if (!last.has(l.enrollment_id)) last.set(l.enrollment_id, l);
     const money = canSeeMoney(role, ctx.perms);
     return json({ ok: true, today: t, offsets: offs, emails, money, rows: rows.map((e: any) => {
-      const mt = meta.get(e.id), paused = isPaused(mt, t), nx = e.status === "active" ? nextReminder(e.due_date ? String(e.due_date).slice(0, 10) : null, e.reminder_stage || 0, t, offs) : null;
-      return { id: e.id, name: e.full_name, student_id: e.student_id, balance: e.balance_due, due: e.due_date, stage: e.reminder_stage || 0, status: e.status, last: last.get(e.id) || null, next: paused || !emails ? null : nx, paused, paused_until: mt?.reminders_paused_until || null, pause_reason: mt?.pause_reason || null, test: !!mt?.is_test };
+      const mt = meta.get(e.id), pz = pause.get(e.id), paused = isPaused(pz, t), nx = e.status === "active" ? nextReminder(e.due_date ? String(e.due_date).slice(0, 10) : null, e.reminder_stage || 0, t, offs) : null;
+      return { id: e.id, name: e.full_name, student_id: e.student_id, balance: e.balance_due, due: e.due_date, stage: e.reminder_stage || 0, status: e.status, last: last.get(e.id) || null, next: paused || !emails ? null : nx, paused, paused_until: pz?.reminders_paused_until || null, pause_reason: pz?.pause_reason || null, test: !!mt?.is_test };
     }).map((x: any) => money ? x : reminderRowNoMoney(x)) });
   }
   if (a === "pro_reminder_settings") {
@@ -262,6 +268,8 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     if (body.status === "problem") q = q.or("status.eq.error,delivery.eq.bounced,delivery.eq.complained");
     if (body.kind) q = q.like("kind", String(body.kind).replace(/[^a-z-]/g, "") + "%");
     const r = await q; if (r.error) return fail(json, a, uid, null, r.error, "load");
+    // F4: without money access, receipt / reminder / adjustment mails are left out and receipt items removed
+    if (!canSeeMoney(role, ctx.perms)) r.data = mailRowsNoMoney(r.data || []);
     const eids = [...new Set((r.data || []).map((x: any) => x.enrollment_id).filter(Boolean))];
     const en = new Map(((eids.length ? (await db.from("enrollments").select("id,full_name,student_id").in("id", eids)).data : []) || []).map((e: any) => [e.id, e]));
     return json({ ok: true, rows: (r.data || []).map((x: any) => ({ id: x.id, enrollment_id: x.enrollment_id, kind: x.kind, items: x.items, status: x.status, delivery: x.delivery, delivery_at: x.delivery_at, error: role === "admin" ? x.error : (x.error ? STAFF_MAIL_ERR : null), created_at: x.created_at, student: en.get(x.enrollment_id) || null })) });

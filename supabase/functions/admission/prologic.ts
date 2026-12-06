@@ -104,11 +104,21 @@ export function allowed(role: string | null | undefined, action: string, perms?:
   const need = ACTION_PERM[action];
   if (!need) return false;
   if (need === "any") return true;
-  return !!(perms && perms[need]);
+  if (!(perms && perms[need])) return false;
+  // F2/F3: reminders (balances, dues, pauses) and opening payment slips are money; the flag alone is not enough.
+  if (needsMoney(action) && !canSeeMoney(role, perms)) return false;
+  return true;
 }
+/** Actions that also need money access (record_payments or discounts_refunds) on top of their own flag. */
+export const MONEY_GATED_ACTIONS = new Set(["pro_proof_url"]);
+export function needsMoney(action: string): boolean {
+  return MONEY_GATED_ACTIONS.has(action) || ACTION_PERM[action] === "reminders";
+}
+export const NEEDS_MONEY_MSG = "This needs payment access (Record payments or Discounts & refunds). Ask an admin.";
 export function denyMessage(action: string, perms?: StaffPerms | null): string {
   if (perms?.disabled) return "Your staff access is switched off. Please contact an admin.";
   const need = ACTION_PERM[action];
+  if (need && need !== "any" && perms && perms[need] && needsMoney(action) && !canSeeMoney("staff", perms)) return NEEDS_MONEY_MSG;
   if (need === "record_payments") return "Recording payments is switched off for you. Ask an admin.";
   if (need === "open_payment_slips") return "Opening payment slips is switched off for you. Ask an admin.";
   return "You do not have permission to do this. Ask an admin.";
@@ -178,7 +188,8 @@ export function shapeStudentInfoGet(raw: { fields: { key: string; label: string 
     overrides: redactInfoRecord(raw.overrides, see),
     effective: redactInfoRecord(raw.effective, see),
     login_email: login,
-    history: redactInfoHistory(raw.history, role),
+    // F4: without money access only student-details edits; payment corrections/voids stay out
+    history: redactInfoHistory((raw.history || []).filter((h: any) => canSeeMoney(role, perms) || h?.kind === "student_info"), role),
     contacts_shown: see,
   };
 }
@@ -292,6 +303,10 @@ export const MONEY_SORTS = new Set(["due_date.asc", "balance_due.desc"]);
 export function stripMoney<T extends Record<string, any>>(row: T): T {
   const o: Record<string, any> = { ...row };
   for (const k of MONEY_ENR_FIELDS) delete o[k];
+  // F5: invoice numbers and "Fee receipt N" items say that (and when) someone paid; has_docs keeps the documents buttons working
+  if ("invoice_no" in o) o.has_docs = !!o.invoice_no;
+  delete o.invoice_no;
+  if (typeof o.last_docs_sent_items === "string") o.last_docs_sent_items = mailItemsNoMoney(o.last_docs_sent_items.split(/,\s*/)).join(", ") || null;
   return o as T;
 }
 /** Dashboard for staff without money access: only the head counts (no totals, months, methods, overdue/soon lists). */
@@ -303,8 +318,42 @@ export function reminderRowNoMoney<T extends Record<string, any>>(r: T): T {
   const o: Record<string, any> = { ...r }; delete o.balance; delete o.due; delete o.stage; delete o.next; return o as T;
 }
 /** Activity rows about money (payments, activations, corrections, discounts, refunds, plans) are left out without money access. */
-export const MONEY_ACTIVITY = /^(record_payment|payment|activate|adjust|set_plan|set_due|refund|discount)/;
-export function isMoneyActivity(action: unknown): boolean { return MONEY_ACTIVITY.test(String(action || "")); }
+export const MONEY_ACTIVITY = /^(record_payment|payment|activate|adjust|set_plan|set_due|refund|discount|reminder)/;
+/** F4: also the reminder pause/resume rows ("Fee reminders paused until …: reason") and anything naming a receipt or invoice. */
+export const MONEY_ACTIVITY_SUMMARY = /^(Fee reminders (paused|resumed)|Payment |Fee receipt|Receipt |Exported (payments|discounts|adjustments|refunds))/i;
+/** email_resent rows name what went out: "Email sent again (reminder-manual: reminder)", "(payment: receipt)", "(welcome: admission, receipt)". */
+export const MONEY_RESENT_SUMMARY = /^Email sent again \([^)]*\b(receipt|reminder|payment|adjustment|adj:)/i;
+export function isMoneyActivity(action: unknown, summary?: unknown): boolean {
+  const a = String(action || ""), t = String(summary || "");
+  return MONEY_ACTIVITY.test(a) || MONEY_ACTIVITY_SUMMARY.test(t) || (a === "email_resent" && MONEY_RESENT_SUMMARY.test(t))
+    || (a === "export" && /^Exported (payments|discounts)/i.test(t));
+}
+/** Email kinds that are about money: payment receipts, reminders, adjustment (discount/refund) mails. */
+export const MONEY_MAIL_KIND = /^(payment|receipt|reminder|adjust|refund|discount)/;
+/** Email items that are about money: fee receipts (receipt, receipt:INV…, "Fee receipt N", "Receipt N"), reminders, adjustments. */
+export const MONEY_MAIL_ITEM = /^(receipt|reminder|adj|fee receipt|payment)/i;
+export function mailItemsNoMoney(items: unknown): string[] {
+  return (Array.isArray(items) ? items : []).map(String).filter((x) => x.trim() && !MONEY_MAIL_ITEM.test(x.trim()));
+}
+/** F4/F5: email log rows for staff without money access: money kinds are left out, receipt/reminder items removed from the rest. */
+export function mailRowsNoMoney<T extends { kind?: unknown; items?: unknown }>(rows: T[]): T[] {
+  return (rows || []).filter((x) => !MONEY_MAIL_KIND.test(String(x?.kind || ""))).map((x) => ({ ...x, items: mailItemsNoMoney(x.items) }));
+}
+/** F5: docs_status / process_docs / resend answers without money: no invoice number, no receipt state, no receipt names. */
+export function docsNoMoney<T extends Record<string, any>>(r: T): T {
+  if (!r || typeof r !== "object") return r;
+  const o: Record<string, any> = { ...r };
+  delete o.invoice_no; delete o.receipt;
+  if ("ready" in o) o.ready = !!o.admission;
+  if (o.built !== undefined && !["admission", "certificate"].includes(String(o.built))) o.built = "document";
+  if (Array.isArray(o.items)) o.items = mailItemsNoMoney(o.items);
+  if (Array.isArray(o.jobs)) o.jobs = o.jobs.filter((j: any) => !/receipt/i.test(String(j?.kind || "")));
+  return o as T;
+}
+/** F5: resend items that need money access (a receipt or a fee reminder). */
+export function resendNeedsMoney(items: unknown): boolean {
+  return (Array.isArray(items) ? items : []).some((x) => MONEY_MAIL_ITEM.test(String(x)));
+}
 export function staffPay(p: any) {
   const o: any = {}; for (const k of STAFF_PAY_COLS.split(",")) o[k] = p[k] ?? null;
   if (o.proof_url && !/^https:\/\/drive\.google\.com\//.test(String(o.proof_url))) o.proof_url = null;
@@ -313,8 +362,8 @@ export function staffPay(p: any) {
 /** PostgREST or-filter for the student search. Partial match on name, student ID, batch, invoice and certificate no.
  *  Staff: email/phone only on an exact full email or a full phone number (10+ digits), so masked contacts can't be
  *  rebuilt character by character through the search. Admins keep partial matching (they can read the table anyway). */
-export function searchOr(v: string, role: string): string {
-  const parts = ["full_name", "student_id", "batch_code", "invoice_no", "certificate_no"].map((k) => `${k}.ilike.*${v}*`);
+export function searchOr(v: string, role: string, money = true): string {
+  const parts = ["full_name", "student_id", "batch_code", ...(money || role === "admin" ? ["invoice_no"] : []), "certificate_no"].map((k) => `${k}.ilike.*${v}*`);
   if (role === "admin") return [...parts, `email.ilike.*${v}*`, `phone.ilike.*${v}*`].join(",");
   const em = v.trim().toLowerCase();
   if (/^[^@\s"]+@[^@\s"]+\.[a-z]{2,}$/.test(em)) parts.push(`email.eq.${em}`);
@@ -599,3 +648,26 @@ export const FIXED_ERR = {
   delTest: "Could not delete the TEST records. Try again.",
   revoke: "Could not save. Reload and try again.",
 } as const;
+
+/* ---- F8: the daily reminder run reads the TEST marks and the pauses before it sends anything -------------------
+ * If either read fails, the run ABORTS (logged, nothing sent): a failed read must never mean "no pauses / no TEST rows".
+ * One exception, for the deploy order (code ships before migration 20261126100000): student_fee_pause not existing yet
+ * (Postgres 42P01 or PostgREST PGRST205, naming that table) counts as "no pauses". Before the deploy we check that
+ * 0 students are paused, so nothing changes in that window. Any other error on that table still aborts. */
+export function isMissingTable(err: { code?: unknown; message?: unknown } | null | undefined, table: string): boolean {
+  if (!err) return false;
+  const code = String(err.code || ""), msg = String(err.message || "");
+  return (code === "42P01" || code === "PGRST205") && msg.includes(table);
+}
+export type ReminderInputs = { abort: null | "test_query" | "pause_query"; error?: unknown; pauseTableMissing: boolean; metas: Map<number, any>; pauses: Map<number, any> };
+export function reminderInputs(metaRes: { data?: any[] | null; error?: any } | null, pauseRes: { data?: any[] | null; error?: any } | null): ReminderInputs {
+  const empty = { metas: new Map<number, any>(), pauses: new Map<number, any>() };
+  if (!metaRes || metaRes.error) return { abort: "test_query", error: metaRes?.error ?? "no answer", pauseTableMissing: false, ...empty };
+  const missing = !!pauseRes?.error && isMissingTable(pauseRes.error, "student_fee_pause");
+  if (!pauseRes || (pauseRes.error && !missing)) return { abort: "pause_query", error: pauseRes?.error ?? "no answer", pauseTableMissing: false, ...empty };
+  return {
+    abort: null, pauseTableMissing: missing,
+    metas: new Map((metaRes.data || []).map((m: any) => [m.enrollment_id, m])),
+    pauses: new Map((missing ? [] : pauseRes.data || []).map((m: any) => [m.enrollment_id, m])),
+  };
+}

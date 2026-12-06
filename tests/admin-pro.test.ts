@@ -1,6 +1,6 @@
 // deno test tests/admin-pro.test.ts — admin portal upgrade (WD-3): roles, reminders, discounts, proof paths, webhook signature, dashboard, activity summaries.
 import { assert, assertEquals, assertFalse } from "jsr:@std/assert@1";
-import { allowed, denyMessage, emptyPerms, parsePerms, applyPreset, PERM_KEYS, parseOffsets, offsetsError, stageFor, nextReminder, isPaused, applyDiscount, undoDiscount, planDue, proofPath, proofPathOk, cleanRef, verifySvix, deliveryFrom, dashboard, shapeStudentInfoGet, shapeStudentInfoSave, staffInfoSaveError, mergeStaffStudentInfo, redactInfoRecord, studentInfoLockUpdate, studentInfoWriteConflict, STUDENT_INFO_CONFLICT, STUDENT_INFO_LOCK_RPC, maskEmail, maskPhone, type PermKey } from "../supabase/functions/admission/prologic.ts";
+import { needsMoney, allowed, denyMessage, emptyPerms, parsePerms, applyPreset, PERM_KEYS, parseOffsets, offsetsError, stageFor, nextReminder, isPaused, applyDiscount, undoDiscount, planDue, proofPath, proofPathOk, cleanRef, verifySvix, deliveryFrom, dashboard, shapeStudentInfoGet, shapeStudentInfoSave, staffInfoSaveError, mergeStaffStudentInfo, redactInfoRecord, studentInfoLockUpdate, studentInfoWriteConflict, STUDENT_INFO_CONFLICT, STUDENT_INFO_LOCK_RPC, maskEmail, maskPhone, type PermKey } from "../supabase/functions/admission/prologic.ts";
 import { summarize } from "../supabase/functions/admission/audit.ts";
 
 const on = (...ks: PermKey[]) => { const p = emptyPerms(); for (const k of ks) p[k] = true; return p; };
@@ -22,7 +22,10 @@ Deno.test("staff actions are off by default and follow per-staff permissions; ad
   for (const [a, k] of map) {
     assertFalse(allowed("staff", a), a + " off by default");
     assertFalse(allowed("staff", a, emptyPerms()), a + " empty perms");
-    assert(allowed("staff", a, on(k)), a + " when " + k + " is on");
+    // F2/F3: reminders and payment slips also need money access (record_payments or discounts_refunds)
+    const extra: PermKey[] = needsMoney(a) ? ["record_payments"] : [];
+    if (extra.length) assertFalse(allowed("staff", a, on(k)), a + " not with " + k + " alone (no money access)");
+    assert(allowed("staff", a, on(k, ...extra)), a + " when " + k + " is on");
     const other = PERM_KEYS.find((x) => x !== k)!;
     assertFalse(allowed("staff", a, on(other)), a + " not granted by " + other);
   }

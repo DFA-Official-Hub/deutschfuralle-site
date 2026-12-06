@@ -78,7 +78,14 @@ reset role;
 -- 4) notes + tags + reminder pause by staff, logged; staff can't mark test; admin can
 select pg_temp.as_user('00000000-0000-0000-0000-00000000000b'); set role authenticated;
 insert into public.student_notes (enrollment_id, body) values (1, 'Pays on the 5th');
-insert into public.student_meta (enrollment_id, tags, reminders_paused, reminders_paused_until, pause_reason) values (1, array['Urdu ', 'urdu', 'VIP'], true, '2026-12-05', 'Salary on 5th');
+insert into public.student_meta (enrollment_id, tags) values (1, array['Urdu ', 'urdu', 'VIP']);
+-- F1: the pause lives in student_fee_pause; reminders alone (no money flag) cannot write it
+do $$ begin insert into public.student_fee_pause (enrollment_id, reminders_paused, reminders_paused_until, pause_reason) values (1, true, '2026-12-05', 'Salary on 5th'); raise exception 'reminders-only staff paused'; exception when insufficient_privilege then null; end $$;
+reset role; update public.staff_permissions set record_payments = true where user_id = '00000000-0000-0000-0000-00000000000b';
+select pg_temp.as_user('00000000-0000-0000-0000-00000000000b'); set role authenticated;
+insert into public.student_fee_pause (enrollment_id, reminders_paused, reminders_paused_until, pause_reason) values (1, true, '2026-12-05', 'Salary on 5th');
+reset role; update public.staff_permissions set record_payments = false where user_id = '00000000-0000-0000-0000-00000000000b';
+select pg_temp.as_user('00000000-0000-0000-0000-00000000000b'); set role authenticated;
 do $$ begin update public.student_meta set is_test = true; raise exception 'staff marked test'; exception when others then if sqlerrm like 'staff marked%' then raise; end if; end $$;
 reset role;
 select pg_temp.check((select tags from public.student_meta) = array['urdu','vip'], 'tags are trimmed, lower-cased and de-duplicated');
@@ -330,17 +337,18 @@ reset role;
 
 -- give D only notes_tags: can write notes and tags, cannot pause reminders, cannot mark attendance
 update public.staff_permissions set notes_tags = true where user_id = '00000000-0000-0000-0000-00000000000d';
-update public.student_meta set reminders_paused = false where enrollment_id = 1;
-select pg_temp.check(not (select reminders_paused from public.student_meta where enrollment_id = 1), 'pre-condition: reminders are running before the notes-only staff tries to pause them');
+update public.student_fee_pause set reminders_paused = false where enrollment_id = 1;
+select pg_temp.check(not (select reminders_paused from public.student_fee_pause where enrollment_id = 1), 'pre-condition: reminders are running before the notes-only staff tries to pause them');
 select pg_temp.as_user('00000000-0000-0000-0000-00000000000d'); set role authenticated;
 insert into public.student_notes (enrollment_id, body) values (1, 'Staff two note');
 update public.student_meta set tags = array['vip','staff2'] where enrollment_id = 1;
-do $$ begin update public.student_meta set reminders_paused = true, reminders_paused_until = '2027-01-01', pause_reason = 'no'; raise exception 'notes staff paused reminders'; exception when others then if sqlerrm like 'notes staff paused%' then raise; end if; end $$;
+update public.student_fee_pause set reminders_paused = true, reminders_paused_until = '2027-01-01', pause_reason = 'no';  -- RLS: no visible rows, nothing changes
+do $$ begin insert into public.student_fee_pause (enrollment_id, reminders_paused) values (2, true); raise exception 'notes staff paused reminders'; exception when insufficient_privilege then null; end $$;
 do $$ begin insert into public.attendance (session_id, enrollment_id, status) values ((select id from public.class_sessions limit 1), 1, 'present'); raise exception 'notes staff marked attendance'; exception when insufficient_privilege then null; when others then if sqlerrm like 'notes staff marked%' then raise; end if; end $$;
 reset role;
 select pg_temp.check((select count(*) from public.student_notes where body = 'Staff two note') = 1, 'notes_tags staff can add a note');
 select pg_temp.check((select tags @> array['staff2'] from public.student_meta where enrollment_id = 1), 'notes_tags staff can change tags');
-select pg_temp.check(not (select reminders_paused from public.student_meta where enrollment_id = 1), 'notes_tags staff cannot pause reminders');
+select pg_temp.check(not (select reminders_paused from public.student_fee_pause where enrollment_id = 1) and (select count(*) from public.student_fee_pause) = 1, 'notes_tags staff cannot pause reminders');
 
 -- disable D: staff_can becomes false even with flags still on
 update public.staff_permissions set disabled = true where user_id = '00000000-0000-0000-0000-00000000000d';
