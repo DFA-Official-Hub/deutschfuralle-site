@@ -513,3 +513,11 @@ export function sameJson(a: unknown, b: unknown): boolean {
   const norm = (v: unknown): unknown => v == null || (Array.isArray(v) && !v.length) ? null : Array.isArray(v) ? v.map(norm) : typeof v === "object" ? Object.fromEntries(Object.keys(v as object).sort().map((k) => [k, norm((v as any)[k])])) : v;
   return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
 }
+
+/** Activity row for a whole-class attendance save: batch code + how many students were marked (no names). */
+export function batchLabel(row: { summary?: string; details?: any }, codes: Map<number, string>): { code: string; n: number; text: string } {
+  const d = row.details || {};
+  const code = codes.get(Number(d.batch_id)) || /^Attendance \w+ for ([A-Z0-9-]+) on /.exec(String(row.summary || ""))?.[1] || "";
+  const n = ["present", "late", "absent", "excused"].reduce((t, k) => t + (Number(d[k]) || 0), 0);
+  return { code, n, text: `Batch: ${code || "(deleted)"} (${n} ${n === 1 ? "student" : "students"})` };
+}
