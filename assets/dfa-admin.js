@@ -138,7 +138,7 @@ function schedHtml(x,pays){var st=P.status(x.installment_plan,x.amount_paid,pays
 var ADM_KEYS=['view_students','see_contacts','edit_student_info','add_students','record_payments','open_payment_slips','discounts_refunds','batches','attendance','notes_tags','reminders','documents_emails','export','view_activity'];
 /* owner -> admins -> staff: {id,name,link,form_link} when this staff login is an admin of its own team, else null */
 async function teamMe(){try{var r=await DFA.invoke('admission',{action:'pro_me'});return r&&r.data&&r.data.ok&&r.data.admin&&r.data.branch?r.data.branch:null}catch(e){return null}}
-var TABS=[['db','Dashboard','dashboard'],['ad','Admins','admins',1],['en','Students','students'],['bt','Batches','batches'],['rm','Reminders','reminders'],['ac','Activity','activity'],['rv','Reviews','reviews'],['us','Accounts','accounts',1],['dq','Data check','data-check',1],['sc','Security','security',1],['st','Settings','settings',1]];
+var TABS=[['db','Dashboard','dashboard'],['ad','Admins','admins',1],['en','Students','students'],['ld','Leads','leads'],['bt','Batches','batches'],['rm','Reminders','reminders'],['ac','Activity','activity'],['rv','Reviews','reviews'],['us','Accounts','accounts',1],['dq','Data check','data-check',1],['sc','Security','security',1],['st','Settings','settings',1]];
 async function loadCourses(){try{var c=JSON.parse(sessionStorage.getItem('dfa-adm-courses')||'null');if(c&&Date.now()-c.at<10*60e3&&Array.isArray(c.list)&&c.list.length){COURSES=c.list;sb.from('courses').select('*').order('duration_days').then(function(r){if(r.data&&r.data.length){COURSES=sortCourses(r.data);try{sessionStorage.setItem('dfa-adm-courses',JSON.stringify({at:Date.now(),list:COURSES}))}catch(e){}}});return}}catch(e){}
  COURSES=sortCourses((await sb.from('courses').select('*').order('duration_days')).data||[]);try{sessionStorage.setItem('dfa-adm-courses',JSON.stringify({at:Date.now(),list:COURSES}))}catch(e){}}
 function openTab(t){var b=app.querySelector('.adm-tabs [data-t="'+t+'"]');if(b)b.click()}
@@ -172,6 +172,7 @@ async function init(){closeDialogs();var p=await DFA.profile();
   if(t[0]==='bt')return !!(PERMS&&(PERMS.batches||PERMS.attendance));
   if(t[0]==='rm')return !!(PERMS&&PERMS.reminders&&MONEY); /* F2: reminders need money access too */
   if(t[0]==='ac')return !!(PERMS&&PERMS.view_activity);
+  if(t[0]==='ld')return !!(PERMS&&PERMS.view_students); /* website leads of my team */
   if(t[0]==='us')return !!TEAM; /* an admin's Accounts tab lists only their own team */
   return false;
  });

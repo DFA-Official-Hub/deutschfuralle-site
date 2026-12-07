@@ -23,7 +23,7 @@ function page(href, { referrer = '', canonical = null } = {}) {
   const set = h => { const x = new URL(h, u); Object.assign(loc, { href: x.href, pathname: x.pathname, search: x.search, hash: x.hash, origin: x.origin }); };
   set(href);
   let replaced = 0;
-  const ls = new Map();
+  const ls = new Map(), ss = new Map();
   const doc = {
     referrer, title: 'T', body: null, addEventListener() {},   // body null: count.js waits for DOMContentLoaded, so no auto-count in the sandbox
     querySelector: s => s.includes('canonical') ? (canonical ? { href: canonical } : null)
@@ -35,7 +35,7 @@ function page(href, { referrer = '', canonical = null } = {}) {
     location: loc, document: doc, screen: { width: 390 }, navigator: {}, console, URL, URLSearchParams, JSON, Date, Math, String, RegExp,
     history: { state: null, replaceState(_s, _t, h) { replaced++; set(h); } },
     localStorage: { getItem: k => (ls.has(k) ? ls.get(k) : null), setItem: (k, v) => ls.set(k, String(v)) },
-    sessionStorage: { getItem: () => null, setItem() {} }, crypto: { randomUUID: () => 'x' },
+    sessionStorage: { getItem: k => (ss.has(k) ? ss.get(k) : null), setItem: (k, v) => ss.set(k, String(v)) }, crypto: { randomUUID: () => 'x' },
   };
   ctx.window = ctx; ctx.parent = { location: loc }; ctx.self = ctx;
   for (const s of INLINE) vm.runInNewContext(s, ctx);
@@ -46,7 +46,7 @@ function page(href, { referrer = '', canonical = null } = {}) {
   const setv = dl.find(a => a[0] === 'set' && typeof a[1] === 'object')[1];
   const hit = new URL(ctx.goatcounter.url());
   const lt = ls.has('dfa-lt') ? JSON.parse(ls.get('dfa-lt')) : null, ft = JSON.parse(ls.get('dfa-ft'));
-  return { replaced, bar: loc.href, cfg, setv, gc: { p: hit.searchParams.get('p'), q: hit.searchParams.get('q'), r: hit.searchParams.get('r') },
+  return { ss, replaced, bar: loc.href, cfg, setv, gc: { p: hit.searchParams.get('p'), q: hit.searchParams.get('q'), r: hit.searchParams.get('r') },
     hitUrl: hit.href.replace(/rnd=[^&]+/, 'rnd=…'), meta: { dl: loc.href, rl: referrer }, landing: (lt || ft).landing_page };
 }
 const SECRET = /code=|access_token|refresh_token|token_hash|type=|provider_token/;
@@ -135,4 +135,16 @@ test('every page with the tracking head carries the current scrub block, before 
     assert.match(h, /page_location:window\.DFA_CLEAN_URL,page_referrer:window\.DFA_CLEAN_REF/, f);
   }
   assert.ok(n >= 30, `pages with tracking head: ${n}`);
+});
+
+// owner > admins: the team link code (?a=) is kept in this tab's sessionStorage, then stripped before GA4, GoatCounter, Meta, dfa-track
+test('registration.html?a=<code>&utm_source=x: code saved for the tab, gone from every tracker, utm kept', () => {
+  const r = page('https://www.deutschfuralle.com/registration.html?a=AbCdEf1234567890&utm_source=x');
+  assert.equal(r.ss.get('dfa-ref'), 'abcdef1234567890');
+  for (const v of [r.bar, r.cfg.page_location, r.setv.page_location, r.gc.p, r.gc.q || '', r.meta.dl, r.landing]) assert.ok(!/[?&]a=|abcdef1234567890/i.test(v || ''), `leaked: ${v}`);
+  assert.match(r.bar, /utm_source=x/);
+});
+test('an invalid ?a= value is stripped but not stored', () => {
+  const r = page('https://www.deutschfuralle.com/registration.html?a=%3Cscript%3E');
+  assert.equal(r.ss.has('dfa-ref'), false); assert.ok(!/[?&]a=/.test(r.bar) && !/[?&]a=/.test(r.cfg.page_location));
 });

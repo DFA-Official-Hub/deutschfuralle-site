@@ -6,10 +6,10 @@ const adm = read('assets/dfa-admin.js'), pro = read('assets/dfa-admin-pro.js'), 
 const seg = (s, a, b) => s.slice(s.indexOf(a), s.indexOf(b, s.indexOf(a) + 1));
 
 // 1. cache-bust
-assert.ok(html.includes('dfa-admin.js?v=63') && html.includes('dfa-admin-pro.js?v=20') && html.includes('dfa-admin-pro.css?v=10'), 'pins bumped');
+assert.ok(html.includes('dfa-admin.js?v=64') && html.includes('dfa-admin-pro.js?v=21') && html.includes('dfa-admin-pro.css?v=10'), 'pins bumped');
 // 2. Admins tab exists, owner only (4th field = admin only), and is wired to adminsTab
 assert.match(adm, /\['ad','Admins','admins',1\]/);
-assert.match(pro, /ad:adminsTab\}/);
+assert.match(pro, /ad:adminsTab,ld:leadsTab\}/);
 // 3. an admin (TEAM) is recognised through pro_me, gets every section for their own students, an Accounts tab with only their team, and no Reviews
 assert.match(adm, /async function teamMe\(\)\{try\{var r=await DFA\.invoke\('admission',\{action:'pro_me'\}\)/);
 assert.match(adm, /if\(TEAM\)\{PERMS=\{disabled:false\};ADM_KEYS\.forEach\(function\(k\)\{PERMS\[k\]=true\}\)/);
@@ -51,3 +51,20 @@ assert.ok(!/deutschfuraalle@gmail\.com/.test(reg + pro + adm));
 assert.ok(!/admin_user|admin_of|full_name/.test(seg(reg, 'var GFORM_PREFILL', 'window.sendForm')), 'nothing about admins on the public page');
 assert.match(css, /\.adm-mylink\{/);
 console.log('owner-branches-ui ok');
+
+// Round 26: website leads tab + accurate link wording
+{
+  const adm = readFileSync(new URL('../assets/dfa-admin.js', import.meta.url), 'utf8');
+  assert.match(adm, /\['ld','Leads','leads'\]/);
+  assert.match(adm, /t\[0\]==='ld'\)return !!\(PERMS&&PERMS\.view_students\)/);
+  const lt = seg(pro, 'async function leadsTab', '/* ---------- public API');
+  assert.match(lt, /inv\('pro_leads'/);
+  assert.match(lt, /inv\('pro_add_student',\{lead_id:x\.id/);
+  assert.match(lt, /can\('add_students'\)\?'<button[^']*data-ld="add"'\+T\('leadAdd'\)/);
+  assert.match(lt, /ADMIN\?'<button[^']*data-ld="give"'\+T\('leadGive'\)/);
+  assert.match(lt, /inv\('pro_lead_assign',\{lead_id:x\.id,to_branch:\+f\.to\.value,scope_branch:0\}\)/);
+  assert.ok(!/Everyone who registers through them shows up in your list/.test(pro), 'old inaccurate wording is gone');
+  assert.match(pro, /<b>Website link:<\/b> the registration lands in your <b>Leads<\/b> tab/);
+  assert.match(pro, /<b>Google Form link:<\/b> the registration goes straight into your student list/);
+}
+console.log('owner-branches-ui round 26: OK');

@@ -14,7 +14,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { SAFE, safe, dbMessage, logServerError } from "./safeerr.ts";
 import { normalize as normPlan, next as nextInst, planCount, lockedRows, checkLocked, payLabel, settle, method as payMethod, type Inst } from "./plan.ts";
 import { resendPlan } from "./prologic.ts";
-import { resolveScope, scopeDb, scopeHeader, OWNER_ONLY_ACTIONS, cleanCode, type Scope } from "./branch.ts";
+import { resolveScope, scopeDb, scopeHeader, OWNER_ONLY_ACTIONS, cleanCode, actorNames, type Scope } from "./branch.ts";
 const CERT_SEL = "id,full_name,course_label,start_date,end_date,status,student_id,batch_code,certificate_no,certificate_code,certificate_issued_at,certificate_revoked_at,certificate_file,courses(name,level,duration_days)";
 async function imagesOn(db: any) { const { data } = await db.from("site_settings").select("value").eq("key", "certificate_images_public").maybeSingle(); return data?.value === "on"; }
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-intake-token, x-region", "Access-Control-Allow-Methods": "POST, OPTIONS" };
@@ -399,7 +399,8 @@ const serveReq = withAudit(async (req) => {
       // owner -> admins: the admin link code (?a=..., carried by the form's prefilled "Referral code" question) picks the team;
       // a missing, unknown or switched-off code lands in the owner's Unassigned queue. Nothing about the admin is sent back.
       const bc = cleanCode(body.branch_code);
-      const brR = await db.rpc("branch_for_code", { p_code: bc });
+      // no working code: the team of a recent website lead with the same email/phone (the same person), else Unassigned
+      const brR = await db.rpc("branch_for_intake", { p_code: bc, p_email: email, p_phone: String(body.phone || body.mobile || "").slice(0, 30) || null });
       const branchId = Number(brR.data) > 0 ? Number(brR.data) : Number((await db.from("branches").select("id").eq("kind", "unassigned").maybeSingle()).data?.id) || null;
       const ins = await db.from("enrollments").upsert({ ...(branchId ? { branch_id: branchId } : {}), email, full_name: name || null, course_code: code, course_label: label, receipt_url: receipt, sheet_row: Number(body.sheet_row) > 1 ? Math.floor(Number(body.sheet_row)) : null, source: "form", source_ref: String(body.ref || "").slice(0, 120) || null, phone: (String(body.phone || body.mobile || "").trim().slice(0, 30) || null) }, { onConflict: "source_ref", ignoreDuplicates: true }).select("id,confirmation_sent_at,student_id,batch_code").maybeSingle();
       if (ins.error) return json({ error: safe("intake", ins.error, "intake") }, 500);
@@ -929,7 +930,7 @@ const serveReq = withAudit(async (req) => {
       const reg = fromRegistration(await loadDetails(db, e));
       const hist = (await db.from("enrollment_audit").select("kind,reason,old_values,new_values,changed_at,changed_by,payment_id").eq("enrollment_id", e.id).order("changed_at", { ascending: false }).limit(30)).data || [];
       const ids = [...new Set(hist.map((h: any) => h.changed_by).filter(Boolean))];
-      const names = new Map(((ids.length ? (await db.from("profiles").select("id,username,full_name").in("id", ids)).data : []) || []).map((p: any) => [p.id, p.full_name || p.username || "Admin"]));
+      const names = await actorNames(db, scope, ids as string[], (p: any) => p.full_name || p.username || "Admin");   // earlier team unnamed for a moved student
       const raw = { ok: true, fields: INFO_FIELDS.map((f) => ({ key: f, label: infoLabel(f) })), registration: reg, has_registration: Object.values(reg).some(Boolean), overrides: e.student_info || {}, effective: effective(reg, e.student_info, e), login_email: e.email, has_certificate: !!(e.certificate_no && !e.certificate_revoked_at), history: hist.map((h: any) => ({ ...h, changed_by: names.get(h.changed_by) || "Admin" })) };
       if (role === "staff") {
         const see = !!(perms && perms.see_contacts);

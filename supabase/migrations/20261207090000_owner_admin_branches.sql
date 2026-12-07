@@ -160,6 +160,9 @@ begin
         end if;
       end if;
     end if;
+  elsif mode = 'lead' then
+    -- website registration leads: the team comes from the link code, resolved here on the server (unknown/missing/off = Unassigned)
+    if tg_op = 'INSERT' and new.branch_id is null then new.branch_id := public.branch_for_code(new.branch_code); end if;
   elsif mode = 'self' then
     if new.branch_id is null then
       mine := private.my_branches();
@@ -172,7 +175,10 @@ begin
       end if;
     end if;
   elsif mode = 'activity' then
-    if new.branch_id is null then
+    -- the owner's "moved" rows (reason, old team's name) stay owner-only (null), also after later moves
+    if tg_table_name = 'admin_activity' and (to_jsonb(new) ->> 'action') = 'branch_moved' then
+      new.branch_id := null;
+    elsif tg_op = 'INSERT' and new.branch_id is null then
       d := coalesce(to_jsonb(new) -> 'details', '{}'::jsonb);
       if new.enrollment_id is not null then select e.branch_id into b from public.enrollments e where e.id = new.enrollment_id; end if;
       x := d ->> 'enrollment_id';
@@ -185,6 +191,10 @@ begin
       new.branch_id := b;  -- may stay null: owner-only row
     end if;
   end if;
+  -- B32-1: an update may neither leave nor enter a team outside the header (no pulling another team's row into mine)
+  if h is not null and tg_op = 'UPDATE' and (old.branch_id is null or not (old.branch_id = any(h))) then
+    raise exception 'DFA: This record belongs to another admin.' using errcode = '42501';
+  end if;
   if h is not null and (new.branch_id is null or not (new.branch_id = any(h))) then
     raise exception 'DFA: This record belongs to another admin.' using errcode = '42501';
   end if;
@@ -195,6 +205,10 @@ create or replace function private.branch_guard_delete() returns trigger
 language plpgsql security definer set search_path to '' as $$
 declare h bigint[] := private.header_branches();
 begin
+  -- permanently deleting a student is for the owner only (admins revoke instead)
+  if h is not null and tg_table_name = 'enrollments' then
+    raise exception 'DFA: Only the owner can permanently delete a student.' using errcode = '42501';
+  end if;
   if h is not null and (old.branch_id is null or not (old.branch_id = any(h))) then
     raise exception 'DFA: This record belongs to another admin.' using errcode = '42501';
   end if;
@@ -225,10 +239,13 @@ language plpgsql security definer set search_path to '' as $$
 declare t text;
 begin
   if new.branch_id is distinct from old.branch_id then
-    foreach t in array array['payments','fee_adjustments','student_fee_pause','student_meta','student_notes','attendance','doc_jobs','enrollment_audit','admin_activity','email_log'] loop
+    -- academic and payment history moves with the student
+    foreach t in array array['payments','fee_adjustments','student_fee_pause','student_meta','student_notes','attendance','doc_jobs','enrollment_audit','email_log'] loop
       if to_regclass('public.' || t) is null then continue; end if;
       execute format('update public.%I set branch_id = $1 where enrollment_id = $2 and branch_id is distinct from $1', t) using new.branch_id, new.id;
     end loop;
+    -- the activity log up to the move (the old team's names, the owner's reason) stays with the owner only
+    update public.admin_activity set branch_id = null where enrollment_id = new.id and branch_id is not null;
   end if;
   return new;
 end $$;
@@ -286,12 +303,12 @@ create policy enr_select on public.enrollments for select to authenticated using
   or ((select private.is_branch_admin()) and branch_id = any((select private.my_branches())::bigint[]))
   or ((email = (select private.my_email())) and coalesce((((select auth.jwt()) ->> 'email_verified'))::boolean, true)));
 drop policy if exists enr_admin_upd on public.enrollments;
+-- browser UPDATE/DELETE on enrollments stays owner-only: admins change fees, payments and status only through the
+-- admission function (scoped, audited); permanent delete is the owner's alone (see branch_guard_delete too).
 create policy enr_admin_upd on public.enrollments for update to authenticated
-  using ((select private.is_admin()) or ((select private.is_branch_admin()) and branch_id = any((select private.my_branches())::bigint[])))
-  with check ((select private.is_admin()) or ((select private.is_branch_admin()) and branch_id = any((select private.my_branches())::bigint[])));
+  using ((select private.is_admin())) with check ((select private.is_admin()));
 drop policy if exists enr_admin_del on public.enrollments;
-create policy enr_admin_del on public.enrollments for delete to authenticated
-  using ((select private.is_admin()) or ((select private.is_branch_admin()) and branch_id = any((select private.my_branches())::bigint[])));
+create policy enr_admin_del on public.enrollments for delete to authenticated using ((select private.is_admin()));
 -- enr_admin_ins stays owner-only (admins add students through the admission function).
 
 -- payments (no browser writes)
@@ -492,5 +509,43 @@ do $$ begin
     alter table public.registration_leads add column if not exists branch_code text;
     alter table public.registration_leads drop constraint if exists registration_leads_branch_code_format;
     alter table public.registration_leads add constraint registration_leads_branch_code_format check (branch_code is null or branch_code ~ '^[a-z0-9]{10,24}$');
+    -- the team the lead belongs to (existing leads: the owner; new ones: resolved from the code by the trigger below)
+    if not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'registration_leads' and column_name = 'branch_id') then
+      execute format('alter table public.registration_leads add column branch_id bigint default %s references public.branches(id) on delete restrict', private.owner_branch());
+      alter table public.registration_leads alter column branch_id drop default;
+    end if;
+    alter table public.registration_leads add column if not exists enrollment_id bigint references public.enrollments(id) on delete set null;
+    create index if not exists registration_leads_branch_idx on public.registration_leads (branch_id, created_at desc);
+    drop trigger if exists a_branch_fill on public.registration_leads;
+    create trigger a_branch_fill before insert or update on public.registration_leads for each row execute function private.branch_fill('lead');
+    drop trigger if exists a_branch_guard_delete on public.registration_leads;
+    create trigger a_branch_guard_delete before delete on public.registration_leads for each row execute function private.branch_guard_delete();
+    alter table public.registration_leads alter column branch_id set not null;
+  end if;
+end $$;
+
+-- Google Form registrations without a (working) code: inherit the team of a recent website lead with the same email or
+-- phone (the same person who came through an admin's website link), else Unassigned. Service role only.
+create or replace function public.branch_for_intake(p_code text, p_email text, p_phone text) returns bigint
+language plpgsql stable security definer set search_path to '' as $$
+declare b bigint; un bigint := private.unassigned_branch(); dig text := right(regexp_replace(coalesce(p_phone, ''), '\D', '', 'g'), 10);
+begin
+  b := public.branch_for_code(p_code);
+  if b is distinct from un then return b; end if;
+  if to_regclass('public.registration_leads') is null then return un; end if;
+  select l.branch_id into b from public.registration_leads l join public.branches br on br.id = l.branch_id
+   where br.kind in ('owner', 'admin') and not br.disabled and l.created_at > now() - interval '60 days' and not l.is_test
+     and ((p_email ~ '@' and lower(l.email) = lower(btrim(p_email)))
+          or (length(dig) = 10 and right(regexp_replace(l.phone, '\D', '', 'g'), 10) = dig))
+   order by l.created_at desc limit 1;
+  return coalesce(b, un);
+end $$;
+revoke all on function public.branch_for_intake(text, text, text) from public, anon, authenticated;
+grant execute on function public.branch_for_intake(text, text, text) to service_role;
+
+-- pre-existing grant cleanup (review R26): nobody but the owner of the view may TRUNCATE attendance_summary
+do $$ begin
+  if to_regclass('public.attendance_summary') is not null then
+    revoke truncate on public.attendance_summary from authenticated, anon;
   end if;
 end $$;

@@ -113,7 +113,7 @@ assert.ok(!direct(adm).concat(direct(pro)).some((s) => /enadd|data-p=export|data
   assert.ok(/presets could not be loaded/.test(dlg), 'a failed load still explains itself and keeps None usable'); }
 // ---- 8. cache versions
 const html = rd('admin.html');
-assert.ok(html.includes('dfa-admin-pro.css?v=10') && html.includes('dfa-admin-pro.js?v=20') && html.includes('dfa-admin.js?v=63') && html.includes('dfa-auth.js?v=47'));
+assert.ok(html.includes('dfa-admin-pro.css?v=10') && html.includes('dfa-admin-pro.js?v=21') && html.includes('dfa-admin.js?v=64') && html.includes('dfa-auth.js?v=47'));
 
 // ---- 9. a link can only ever be exchanged as an invite (the page ignores a type in the URL)
 { const t = page('?mode=invite&token_hash=HASH456&type=recovery'); await flush();

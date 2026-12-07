@@ -1,7 +1,7 @@
 // deno test tests/owner-branches.test.ts — owner -> admins -> staff (migration 20261207090000_owner_admin_branches.sql, branch.ts).
 // The database side (RLS, header guard, triggers, reassign) is tested in tests/sql/owner-branches.test.sql.
 import { assert, assertEquals, assertFalse, assertMatch } from "jsr:@std/assert@1";
-import { scopeDb, scopeHeader, resolveScope, teamGuard, cleanCode, regLink, formLink, adminInviteMail, branchNameOk, OWNER_ONLY_ACTIONS, TEAM_ACTIONS, SCOPED_TABLES, OWNER_SCOPE, type Scope } from "../supabase/functions/admission/branch.ts";
+import { scopeDb, scopeHeader, resolveScope, teamGuard, actorNames, cleanCode, regLink, formLink, adminInviteMail, branchNameOk, OWNER_ONLY_ACTIONS, TEAM_ACTIONS, SCOPED_TABLES, OWNER_SCOPE, type Scope } from "../supabase/functions/admission/branch.ts";
 import { handlePro, setInviteMailer } from "../supabase/functions/admission/pro.ts";
 import { allowed, emptyPerms } from "../supabase/functions/admission/prologic.ts";
 
@@ -209,11 +209,11 @@ Deno.test("pro_me is open to any enabled portal login; a switched-off one is ref
   assertFalse(allowed("staff", "pro_me", { ...emptyPerms(), disabled: true }));
 });
 
-Deno.test("intake routing: the form's referral code picks the team through branch_for_code; anything else is Unassigned; nothing about the admin is returned", () => {
+Deno.test("intake routing: the form's referral code (or the person's own website lead) picks the team through branch_for_intake; anything else is Unassigned; nothing about the admin is returned", () => {
   const ix = src("supabase/functions/admission/index.ts");
   const intake = ix.slice(ix.indexOf('if (body.action === "intake")'), ix.indexOf('if (body.action === "verify")'));
   assertMatch(intake, /const bc = cleanCode\(body\.branch_code\);/);
-  assertMatch(intake, /db\.rpc\("branch_for_code", \{ p_code: bc \}\)/);
+  assertMatch(intake, /db\.rpc\("branch_for_intake", \{ p_code: bc, p_email: email, p_phone: /);
   assertMatch(intake, /eq\("kind", "unassigned"\)/);
   assertMatch(intake, /upsert\(\{ \.\.\.\(branchId \? \{ branch_id: branchId \} : \{\}\), email/);
   assertFalse(/branch_id: branchId[^\n]*return json\([^)]*branch/.test(intake));
@@ -238,4 +238,65 @@ Deno.test("website form: ?a= code is carried (format-checked) to the leads funct
   (Deno as any).serve = () => ({ finished: Promise.resolve(), shutdown() {} });
   const { branchCode } = await import("../supabase/functions/leads/index.ts");
   assertEquals(branchCode(" AbCdEf123456 "), "abcdef123456"); assertEquals(branchCode("x'; drop"), null); assertEquals(branchCode(undefined), null);
+});
+
+Deno.test("permanent delete is owner only (pro_remove, pro_delete_test); revoke/refund/discount stay with admins per flag", () => {
+  for (const a of ["pro_remove", "pro_delete_test", "pro_lead_assign"]) assert(OWNER_ONLY_ACTIONS.has(a), a);
+  for (const a of ["pro_revoke", "pro_restore", "pro_adjust", "pro_mark_test"]) assertFalse(OWNER_ONLY_ACTIONS.has(a), a);
+});
+
+Deno.test("staff invite by an admin never reveals whether the email already has a website login", async () => {
+  const auth = { listUsers: () => ({ data: { users: [{ id: "u9", email: "known@example.com" }] } }) };
+  const db = fakeDb(() => ({ data: null, error: null }), { auth, rpc: () => ({ data: false, error: null }) });
+  const r = await handlePro(db, { action: "pro_staff_invite", full_name: "TEST X", email: "known@example.com" }, { id: "adm" }, "admin", ctxFor(A));
+  const b = await r!.json(); assertEquals(r!.status, 409);
+  assertFalse(/already has a login|role/i.test(b.error)); assertMatch(b.error, /can't be invited/);
+});
+
+Deno.test("website leads: listed through my scope, contacts masked without see_contacts, team names only for the owner", async () => {
+  const lead = { id: "11111111-1111-4111-8111-111111111111", created_at: "2026-12-07T00:00:00Z", name: "TEST Lead", phone: "+923001234567", email: "lead@example.com", course: "A1", timing: "Evening", message: null, branch_id: 11, enrollment_id: null, is_test: true };
+  const mk = () => fakeDb((c) => c.table === "registration_leads" ? { data: [lead], error: null } : c.table === "branches" ? { data: [{ id: 11, kind: "admin", name: "Lahore team" }] } : { data: [] });
+  const staff = { owner: false, branches: [11], branch: 11 } as Scope;
+  const db1 = mk();
+  const r1 = await handlePro(scopeDb(db1, [11]), { action: "pro_leads" }, { id: "s1" }, "staff", { ...ctxFor(staff), perms: { ...emptyPerms(), view_students: true } });
+  const b1 = await r1!.json();
+  assert(chainHas(db1.calls[0], "in", ["branch_id", [11]]), "leads are read inside my team only");
+  assertEquals([b1.contacts, b1.rows[0].phone.includes("•"), b1.rows[0].branch_name], [false, true, undefined]);
+  const b2 = await (await handlePro(mk(), { action: "pro_leads" }, { id: "own" }, "admin", ctxFor(OWNER_SCOPE)))!.json();
+  assertEquals([b2.rows[0].phone, b2.rows[0].branch_name], ["+923001234567", "Lahore team"]);
+  assert(allowed("staff", "pro_leads", { ...emptyPerms(), view_students: true })); assertFalse(allowed("staff", "pro_leads", emptyPerms()));
+});
+
+Deno.test("adding a student from a website lead: the student inherits the lead's team and the lead is marked", async () => {
+  const LID = "22222222-2222-4222-8222-222222222222";
+  const db = fakeDb((c) => {
+    if (c.table === "registration_leads" && c.op === "select") return { data: { id: LID, name: "TEST Lead", phone: "+923001234567", email: null, branch_id: 11, enrollment_id: null } };
+    if (c.table === "courses") return { data: { code: "a1-normal", name: "A1" } };
+    if (c.table === "enrollments" && c.op === "select") return { data: [] };
+    if (c.table === "enrollments" && c.op === "insert") return { data: { id: 77, student_id: null, full_name: "TEST Lead" }, error: null };
+    return { data: null, error: null };
+  });
+  const r = await handlePro(db, { action: "pro_add_student", lead_id: LID, email: "lead@example.com", course_code: "a1-normal", branch_id: 99 }, { id: "own" }, "admin", ctxFor(OWNER_SCOPE));
+  assertEquals(r!.status, 200, JSON.stringify(await r!.clone().json()));
+  const ins = db.calls.find((c) => c.table === "enrollments" && c.op === "insert")!.args[0] as any;
+  assertEquals([ins.branch_id, ins.full_name, ins.phone], [11, "TEST Lead", "+923001234567"], "lead's team (not the picked one: the lead is not Unassigned)");
+  const lu = db.calls.find((c) => c.table === "registration_leads" && c.op === "update")!;
+  assertEquals(lu.args[0], { enrollment_id: 77 });
+  const gone = fakeDb(() => ({ data: null }));
+  assertEquals((await handlePro(gone, { action: "pro_add_student", lead_id: LID, email: "x@example.com", course_code: "a1-normal" }, { id: "adm" }, "admin", ctxFor(A)))!.status, 404, "another team's lead is not found");
+});
+
+Deno.test("history names: a non-owner sees names only for their own team and the owner; a moved student's earlier team is unnamed", async () => {
+  const db = fakeDb((c) => {
+    if (c.table === "staff_permissions") return { data: [{ user_id: "mine" }] };
+    if (c.table === "profiles" && chainHas(c, "eq", ["role", "admin"])) return { data: [{ id: "own" }] };
+    if (c.table === "profiles") return { data: [{ id: "mine", full_name: "My Teacher" }, { id: "own", full_name: "Owner" }] };
+    return { data: [] };
+  });
+  const m = await actorNames(db, A, ["mine", "own", "old"], (p) => p.full_name);
+  assertEquals([m.get("mine"), m.get("own"), m.get("old")], ["My Teacher", "Owner", "Earlier team"]);
+  const pq = db.calls.filter((c) => c.table === "profiles").at(-1)!;
+  assertFalse(JSON.stringify(pq.chain).includes("old"), "the earlier team's profile is never read");
+  const all = await actorNames(fakeDb(() => ({ data: [{ id: "old", full_name: "Old Teacher" }] })), OWNER_SCOPE, ["old"], (p) => p.full_name);
+  assertEquals(all.get("old"), "Old Teacher");
 });

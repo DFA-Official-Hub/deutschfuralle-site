@@ -143,7 +143,7 @@ reset role;
 select pg_temp.as_user('00000000-0000-0000-0000-0000000f0002'); set role authenticated;
 select pg_temp.check(pg_temp.n($q$with u as (update public.enrollments set notes = 'x' where source_ref = 'br-eb' returning 1) select count(*) from u$q$) = 0, 'admin A cannot update a branch B student');
 select pg_temp.check(pg_temp.n($q$with u as (delete from public.enrollments where source_ref = 'br-eb' returning 1) select count(*) from u$q$) = 0, 'admin A cannot delete a branch B student');
-select pg_temp.check(pg_temp.fails($q$update public.enrollments set branch_id = 9002 where source_ref = 'br-ea'$q$), 'admin A cannot move their student to another admin');
+select pg_temp.check(pg_temp.n($q$with u as (update public.enrollments set branch_id = 9002 where source_ref = 'br-ea' returning 1) select count(*) from u$q$) = 0, 'admin A cannot move their student to another admin (no browser updates at all)');
 select pg_temp.check(pg_temp.fails($q$insert into public.student_notes (enrollment_id, body, created_by) select id, 'x', auth.uid() from public.enrollments where email = 'eb@test.local'$q$)
   or pg_temp.n($q$select count(*) from public.student_notes where body = 'x'$q$) = 0, 'admin A cannot add a note to a branch B student');
 reset role;
@@ -182,7 +182,15 @@ select pg_temp.check(pg_temp.fails(format('insert into public.student_fee_pause 
 select pg_temp.check(pg_temp.fails(format('select public.enrollment_reassign(array[%s]::bigint[], 9001, null, null)', (select id from public.enrollments where source_ref = 'br-eb'))), 'function as admin A: moving students is refused (owner only)');
 select pg_temp.check(not pg_temp.fails(format('insert into public.student_notes (enrollment_id, body) values (%s, %L)', (select id from public.enrollments where source_ref = 'br-ea'), 'svc A note')), 'function as admin A: writing to their own student works');
 select pg_temp.check(not pg_temp.fails($q$insert into public.enrollments (email, full_name, course_code, source_ref) values ('newa@test.local', 'TEST new A', 'a1-normal', 'br-newa')$q$), 'function as admin A: adding a student works');
+-- B32-1: an update can't pull another team's row into mine (old branch is checked too)
+select pg_temp.check(pg_temp.fails($q$update public.enrollments set branch_id = 9001 where source_ref = 'br-eb'$q$), 'function as admin A: pulling a branch B student into A is refused');
+select pg_temp.check(pg_temp.fails($q$update public.batches set branch_id = 9001 where id = 9102$q$), 'function as admin A: pulling a branch B batch into A is refused');
+select pg_temp.check(pg_temp.fails($q$update public.staff_permissions set branch_id = 9001 where user_id = '00000000-0000-0000-0000-0000000f0005'$q$), 'function as admin A: pulling a branch B staff member into A is refused');
+select pg_temp.check(pg_temp.fails($q$insert into public.batches (id, code, course_code, start_date, branch_id) overriding system value values (9102, 'TBRB-1', 'a1-normal', '2026-12-01', 9001) on conflict (id) do update set branch_id = 9001$q$), 'function as admin A: an upsert naming branch A on a branch B batch is refused');
+select pg_temp.check(pg_temp.fails($q$delete from public.enrollments where source_ref = 'br-newa'$q$), 'function as admin A: permanently deleting even their own student is refused (owner only)');
 select pg_temp.hdr(null);
+select pg_temp.check((select branch_id from public.enrollments where source_ref = 'br-eb') = 9002 and (select branch_id from public.batches where id = 9102) = 9002
+  and (select branch_id from public.staff_permissions where user_id = '00000000-0000-0000-0000-0000000f0005') = 9002, '(nothing of branch B moved)');
 select pg_temp.check((select branch_id from public.enrollments where source_ref = 'br-newa') = 9001, 'a student added by admin A belongs to branch A');
 select pg_temp.check((select count(*) from public.payments where amount = 5) = 0, '(no out-of-scope payment was written)');
 select pg_temp.hdr('not-a-list');
@@ -191,6 +199,15 @@ select pg_temp.hdr('9001,' || :un);
 select pg_temp.check(not pg_temp.fails(format('insert into public.student_notes (enrollment_id, body) values (%s, %L)', (select id from public.enrollments where source_ref = 'br-eu'), 'svc U note')), 'a multi-branch header (owner''s staff: owner + Unassigned) works');
 select pg_temp.hdr(null);
 reset role;
+-- admins: no browser UPDATE/DELETE on students (fees, payments, status, delete go through the admission function)
+select pg_temp.as_user('00000000-0000-0000-0000-0000000f0002'); set role authenticated;
+update public.enrollments set fee_total = 1, status = 'expired' where source_ref = 'br-ea';
+delete from public.enrollments where source_ref = 'br-ea';
+reset role;
+select pg_temp.check((select fee_total from public.enrollments where source_ref = 'br-ea') = 25000 and (select status from public.enrollments where source_ref = 'br-ea') = 'active',
+  'admin A cannot change fee or status of their own student from the browser, nor delete it');
+select pg_temp.check(not has_table_privilege('authenticated', 'public.attendance_summary', 'truncate') and not has_table_privilege('anon', 'public.attendance_summary', 'truncate'),
+  'nobody in the browser can TRUNCATE attendance_summary');
 
 -- 4) owner moves a student: every row follows, one activity row, batch of the old admin is dropped ---------------------------
 select pg_temp.as_user(''); set role service_role; select pg_temp.hdr(null);
@@ -206,15 +223,24 @@ select pg_temp.check((select bool_and(x.branch_id = 9002) from (
     select branch_id from public.attendance where enrollment_id = (select id from public.enrollments where source_ref = 'br-ea') union all
     select branch_id from public.email_log where enrollment_id = (select id from public.enrollments where source_ref = 'br-ea') union all
     select branch_id from public.enrollment_audit where enrollment_id = (select id from public.enrollments where source_ref = 'br-ea') union all
-    select branch_id from public.doc_jobs where enrollment_id = (select id from public.enrollments where source_ref = 'br-ea') union all
-    select branch_id from public.admin_activity where enrollment_id = (select id from public.enrollments where source_ref = 'br-ea')) x), 'every related row moved with the student');
+    select branch_id from public.doc_jobs where enrollment_id = (select id from public.enrollments where source_ref = 'br-ea')) x), 'every related row (academic and payment history) moved with the student');
+select pg_temp.check((select count(*) from public.admin_activity where enrollment_id = (select id from public.enrollments where source_ref = 'br-ea')) > 0
+  and (select bool_and(branch_id is null) from public.admin_activity where enrollment_id = (select id from public.enrollments where source_ref = 'br-ea')),
+  'the activity log up to the move (incl. the move row) stays owner-only');
 select pg_temp.check((select count(*) from public.admin_activity where action = 'branch_moved' and summary like 'Moved TEST eA%from TEST Branch A to TEST Branch B. Reason: TEST move') = 1, 'the move is in the activity log');
 select pg_temp.as_user('00000000-0000-0000-0000-0000000f0002'); set role authenticated;
 select pg_temp.check((select count(*) from public.enrollments where source_ref = 'br-ea') = 0 and (select count(*) from public.payments where branch_id = 9002) = 0, 'after the move admin A no longer sees the student or its payments');
 reset role;
 select pg_temp.as_user('00000000-0000-0000-0000-0000000f0003'); set role authenticated;
 select pg_temp.check((select count(*) from public.enrollments where source_ref = 'br-ea') = 1, 'admin B now sees the moved student');
+select pg_temp.check((select count(*) from public.admin_activity where enrollment_id = (select id from public.enrollments where source_ref = 'br-ea')) = 0
+  and (select count(*) from public.admin_activity where action = 'branch_moved') = 0, 'admin B sees neither the move reason nor team A''s earlier activity');
 reset role;
+-- new activity after the move is admin B's
+select pg_temp.as_user(''); set role service_role; select pg_temp.hdr('9002');
+insert into public.admin_activity (enrollment_id, action, summary) select id, 'note', 'TEST after move' from public.enrollments where source_ref = 'br-ea';
+select pg_temp.hdr(null); reset role;
+select pg_temp.check((select branch_id from public.admin_activity where summary = 'TEST after move') = 9002, 'activity after the move belongs to the new team');
 select pg_temp.as_user(''); set role service_role;
 select pg_temp.check(pg_temp.fails(format('select public.enrollment_reassign(array[%s]::bigint[], %s, null, null)', (select id from public.enrollments where source_ref = 'br-eo'), :un)), 'students cannot be moved into Unassigned');
 reset role;
@@ -237,6 +263,29 @@ select pg_temp.check(not has_function_privilege('anon', 'public.branch_for_code(
 select pg_temp.check(not has_table_privilege('anon', 'public.branches', 'select') and not has_table_privilege('authenticated', 'public.branches', 'insert')
   and not has_table_privilege('authenticated', 'public.branches', 'update'), 'branches: no anon access, no browser writes');
 
+-- 5b) website leads: the team is resolved on the server from the link code; leads/Google Form registrations inherit it
+select pg_temp.as_user(''); set role service_role; select pg_temp.hdr(null);
+insert into public.registration_leads (name, phone, email, branch_code) values ('TEST lead A', '+923001112233', 'leada@test.local', (select code from public.branches where id = 9001));
+insert into public.registration_leads (name, phone, branch_code) values ('TEST lead bad', '+923001112244', 'zzzzzzzzzzzzzzzz');
+insert into public.registration_leads (name, phone) values ('TEST lead none', '+923001112255');
+insert into public.registration_leads (name, phone, branch_code, branch_id) values ('TEST lead forced', '+923001112266', null, null);
+reset role;
+select pg_temp.check((select branch_id from public.registration_leads where name = 'TEST lead A') = 9001, 'a website lead with admin A''s code belongs to A');
+select pg_temp.check((select bool_and(branch_id = private.unassigned_branch()) from public.registration_leads where name in ('TEST lead bad', 'TEST lead none', 'TEST lead forced')), 'unknown or missing code: the lead goes to Unassigned');
+select pg_temp.check(public.branch_for_intake(null, 'LeadA@test.local', null) = 9001, 'a Google Form registration without a code inherits the team of the website lead with the same email');
+select pg_temp.check(public.branch_for_intake('', null, '0300 1112233') = 9001, '... or the same phone number');
+select pg_temp.check(public.branch_for_intake((select code from public.branches where id = 9002), 'leada@test.local', null) = 9002, 'a working code on the form wins');
+select pg_temp.check(public.branch_for_intake(null, 'nobody@test.local', '+923009999999') = private.unassigned_branch(), 'no code and no matching lead: Unassigned');
+select pg_temp.check(not has_function_privilege('authenticated', 'public.branch_for_intake(text,text,text)', 'execute') and not has_function_privilege('anon', 'public.branch_for_intake(text,text,text)', 'execute'), 'intake routing is service-role only');
+select pg_temp.as_user(''); set role service_role; select pg_temp.hdr('9002');
+select pg_temp.check(pg_temp.fails($q$update public.registration_leads set enrollment_id = null where name = 'TEST lead A'$q$), 'function as admin B: touching admin A''s lead is refused');
+select pg_temp.hdr('9001');
+select pg_temp.check(not pg_temp.fails($q$update public.registration_leads set enrollment_id = null where name = 'TEST lead A'$q$), 'function as admin A: their own lead can be updated');
+select pg_temp.hdr(null); reset role;
+update public.branches set disabled = true where id = 9001;
+select pg_temp.check(public.branch_for_intake(null, 'leada@test.local', null) = private.unassigned_branch(), 'a switched-off admin''s lead does not route Google Form registrations');
+update public.branches set disabled = false where id = 9001;
+
 -- 6) switching an admin off cuts them and their team off -------------------------------------------------------------------
 update public.branches set disabled = true where id = 9001;
 select pg_temp.check(public.branch_for_code((select code from public.branches where id = 9001)) = private.unassigned_branch(), 'a switched-off admin''s link routes to Unassigned');
@@ -258,6 +307,8 @@ select pg_temp.check((select count(*) from public.student_notes where branch_id 
 reset role;
 
 -- cleanup (this file only)
+delete from public.registration_leads where name like 'TEST lead%';
+delete from public.admin_activity where enrollment_id in (select id from public.enrollments where source_ref like 'br-%');
 delete from public.attendance where session_id in (9201, 9202) or session_id in (select id from public.class_sessions where batch_id in (9101, 9102));
 delete from public.class_sessions where batch_id in (9101, 9102) or id in (9201, 9202);
 delete from public.enrollments where source_ref like 'br-%';

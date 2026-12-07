@@ -1,18 +1,20 @@
 // Owner -> admins -> staff (Ali, Dec 2026). Migration 20261207090000_owner_admin_branches.sql.
 // Scope of the signed-in person, the scoped service-role client, and the owner's admin-management actions.
 // Every caller is already signed in, confirmed, and checked by index.ts (role + allowed() + owner-only list).
-import { parsePerms, emptyPerms, actorLabel, FIXED_ERR, type StaffPerms } from "./prologic.ts";
+import { parsePerms, emptyPerms, actorLabel, maskPhone, maskEmail, type StaffPerms } from "./prologic.ts";
 
 /** Tables that carry branch_id. Every service-role read/update/delete of them is limited to the caller's branches. */
 export const SCOPED_TABLES = new Set([
   "enrollments", "payments", "fee_adjustments", "student_fee_pause", "student_meta", "student_notes", "attendance",
-  "class_sessions", "batches", "doc_jobs", "email_log", "enrollment_audit", "admin_activity", "staff_permissions",
+  "class_sessions", "batches", "doc_jobs", "email_log", "enrollment_audit", "admin_activity", "staff_permissions", "registration_leads",
 ]);
 /** Owner only: global settings, website accounts, roles, and everything about admins/branches. */
 export const OWNER_ONLY_ACTIONS = new Set([
   "set_emails", "cert_images", "pro_reminder_settings", "pro_role_set", "pro_account_test", "pro_account_delete",
   "pro_branches", "pro_admin_invite", "pro_admin_resend", "pro_admin_disable", "pro_admin_remove", "pro_branch_save", "pro_branch_code",
-  "pro_reassign", "pro_reg_form",
+  "pro_reassign", "pro_reg_form", "pro_lead_assign",
+  // permanently deleting students is the owner's alone (admins revoke; refunds/discounts stay per flag, scoped and logged)
+  "pro_remove", "pro_delete_test",
 ]);
 /** Staff-management actions on one account (body.user_id): the target must be in the caller's own team. */
 export const TEAM_ACTIONS = new Set(["pro_staff_invite_resend", "pro_staff_perms", "pro_staff_disable"]);
@@ -122,6 +124,42 @@ function logErr(action: string, uid: string | null, target: string | null, e: un
   try { console.error(JSON.stringify({ ev: "pro_error", action, by: uid, target, code: x.code || x.status || null, message: String(x.message || e || "").slice(0, 400) })); } catch (_) { /* never break the action */ }
 }
 
+/** Names for actor ids in a history list. A non-owner sees names only for their own team and the owner; anyone else
+ *  (e.g. the team a moved student came from) shows as "Earlier team". `db` is the caller's scoped client. */
+export async function actorNames(db: any, scope: Scope, ids: string[], label: (p: any) => string | null): Promise<Map<string, string>> {
+  const m = new Map<string, string>();
+  if (!ids.length) return m;
+  let show = ids;
+  if (!scope.owner) {
+    const team = new Set<string>((((await db.from("staff_permissions").select("user_id").in("user_id", ids)).data) || []).map((r: any) => String(r.user_id)));
+    const own = new Set<string>((((await db.from("profiles").select("id").in("id", ids).eq("role", "admin")).data) || []).map((r: any) => String(r.id)));
+    show = ids.filter((i) => team.has(i) || own.has(i));
+    for (const i of ids) if (!show.includes(i)) m.set(i, "Earlier team");
+  }
+  const ps = show.length ? ((await db.from("profiles").select("id,username,full_name").in("id", show)).data || []) : [];
+  for (const p of ps) m.set(p.id, label(p) || "Admin");
+  return m;
+}
+
+/** Website registration leads of my team(s) (the database put each in the team of its link code). */
+export async function listLeads(db: any, scope: Scope, perms: StaffPerms | null | undefined, body: any, json: Json): Promise<Response> {
+  let q = db.from("registration_leads").select("id,created_at,name,phone,email,course,timing,message,branch_id,enrollment_id,is_test").order("created_at", { ascending: false }).limit(200);
+  if (body.open) q = q.is("enrollment_id", null);
+  const r = await q;
+  if (r.error) { logErr("pro_leads", null, null, r.error); return json({ error: "Could not load the website leads. Try again." }, 500); }
+  const rows = r.data || [];
+  const contacts = scope.owner || !!scope.adminOf || !!(perms && perms.see_contacts && !perms.disabled);
+  const eids = rows.map((x: any) => x.enrollment_id).filter(Boolean);
+  const sids = new Map<number, string>(eids.length ? ((((await db.from("enrollments").select("id,student_id").in("id", eids)).data) || []) as any[]).map((e) => [Number(e.id), e.student_id]) : []);
+  const bn = scope.owner ? new Map<number, string>(((((await db.from("branches").select("id,kind,name")).data) || []) as any[]).map((b) => [Number(b.id), b.kind === "owner" ? "You" : b.kind === "unassigned" ? "Unassigned" : b.name])) : null;
+  return json({ ok: true, contacts, rows: rows.map((x: any) => ({
+    id: x.id, created_at: x.created_at, name: x.name, course: x.course, timing: x.timing, message: x.message, is_test: !!x.is_test,
+    phone: contacts ? x.phone : maskPhone(x.phone), email: x.email ? (contacts ? x.email : maskEmail(x.email)) : null,
+    enrollment_id: x.enrollment_id || null, student_id: x.enrollment_id ? (sids.get(Number(x.enrollment_id)) || null) : null,
+    ...(bn ? { branch_id: x.branch_id, branch_name: bn.get(Number(x.branch_id)) || null } : {}),
+  })) });
+}
+
 /** Who am I (portal header + Accounts tab): owner flag, my branch, and for an admin their own link. */
 export async function branchMe(db: any, scope: Scope, site: string, json: Json): Promise<Response> {
   if (scope.owner) {
@@ -138,12 +176,13 @@ export async function branchMe(db: any, scope: Scope, site: string, json: Json):
 }
 
 /** Owner actions on admins/branches. Returns null when the action is not one of these. */
-export async function handleBranch(db: any, body: any, uid: string, scope: Scope, ctx: { json: Json; site: string; log: Log; pingSheets?: () => void }): Promise<Response | null> {
+export async function handleBranch(db: any, body: any, uid: string, scope: Scope, ctx: { json: Json; site: string; log: Log; pingSheets?: () => void; perms?: StaffPerms | null }): Promise<Response | null> {
   const a = String(body.action || ""), { json } = ctx;
   // pro_admin_invite / pro_admin_resend reuse the staff invite steps in pro.ts
   if (a === "pro_admin_invite" || a === "pro_admin_resend") return null;
-  if (!a.startsWith("pro_branch") && !a.startsWith("pro_admin_") && a !== "pro_reassign" && a !== "pro_reg_form" && a !== "pro_me") return null;
+  if (!a.startsWith("pro_branch") && !a.startsWith("pro_admin_") && !["pro_reassign", "pro_reg_form", "pro_me", "pro_leads", "pro_lead_assign"].includes(a)) return null;
   if (a === "pro_me") return branchMe(db, scope, ctx.site, json);
+  if (a === "pro_leads") return listLeads(db, scope, ctx.perms, body, json);
   if (!scope.owner) return json({ error: "Only the owner can do this." }, 403);
 
   if (a === "pro_branches") {
@@ -232,6 +271,20 @@ export async function handleBranch(db: any, body: any, uid: string, scope: Scope
     }
     ctx.pingSheets?.();
     return json({ ok: true, moved: Number(r.data?.moved) || 0 });
+  }
+  if (a === "pro_lead_assign") {
+    // give a website lead (usually from Unassigned) to a team; a lead that is already a student moves with the student instead
+    const lid = String(body.lead_id || ""); if (!/^[0-9a-f-]{36}$/.test(lid)) return json({ error: "Lead not found." }, 404);
+    const to = Number(body.to_branch);
+    const tb = to > 0 ? (await db.from("branches").select("id,kind,name,disabled").eq("id", to).maybeSingle()).data : null;
+    if (!tb || tb.kind === "unassigned" || tb.disabled) return json({ error: "Pick an active admin (or yourself)." }, 400);
+    const ld = (await db.from("registration_leads").select("id,name,enrollment_id").eq("id", lid).maybeSingle()).data;
+    if (!ld) return json({ error: "Lead not found." }, 404);
+    if (ld.enrollment_id) return json({ error: "This lead is already a student. Move the student instead." }, 409);
+    const up = await db.from("registration_leads").update({ branch_id: to }).eq("id", lid).select("id").maybeSingle();
+    if (up.error || !up.data) { logErr(a, uid, lid, up.error); return json({ error: "Could not save. Try again." }, 500); }
+    await ctx.log(db, uid, null, "lead_assigned", `Website lead ${ld.name} given to ${tb.kind === "owner" ? "your team" : tb.name}`, { lead_id: lid, branch_id: to });
+    return json({ ok: true });
   }
   if (a === "pro_reg_form") {
     // the Google Form prefill base for the branch-code question (see tools/registration-branch-code.gs)

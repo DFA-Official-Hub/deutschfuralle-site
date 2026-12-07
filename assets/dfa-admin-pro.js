@@ -56,6 +56,8 @@ Object.assign(H,{
  staffEmail:'The email they will use to sign in. An invite is sent to this address.',
  scopeSel:'Owner only: show the students of one team (yours, Unassigned or one admin), or of all teams.',
  copyLink:'Copy this registration link. Registrations through it go to this team; the admin\'s name is never shown on the form.',
+ leadAdd:'Make this website lead a pending student in the same team. You only need their email and course.',
+ leadGive:'Owner only: give this website lead to a team (yours or an admin\'s).',
  adminInvite:'Invite a new admin by email. They set their own password and see only their own students and team.',
  moveStudents:'Give students of this team to another team. Each move is written to the activity log.',
  newLink:'Make a new registration link. The old link stops working; registrations through it go to Unassigned.',
@@ -781,10 +783,10 @@ function wireScope(root,again){var s=root.querySelector('.adm-scope');if(!s)retu
   s.onchange=function(){SCOPE=+s.value||0;try{sessionStorage.setItem('dfa-adm-scope',String(SCOPE))}catch(e){}invalidate();toast(SCOPE?'Showing one team. Pick All teams to see everyone.':'Showing all teams');if(again)again()}}
 function copyBtn(v,label){return v?'<button type="button" class="btn outline sm" data-copy="'+E(v)+'"'+T('copyLink')+'>'+E(label)+'</button>':''}
 function wireCopy(B){B.querySelectorAll('[data-copy]').forEach(function(b){b.onclick=async function(){try{await navigator.clipboard.writeText(b.dataset.copy);toast('Link copied')}catch(e){prompt('Copy this link:',b.dataset.copy)}}})}
-function myLinkCard(t){if(!t)return '';return '<div class="adm-card adm-mylink"><p><b>Your registration links</b></p><p class="adm-mut">Share these with your students. Everyone who registers through them shows up in your list (nobody else sees them). Your name is not shown on the form.</p><div class="adm-bar">'+(t.link?'<code class="adm-code">'+E(t.link)+'</code>'+copyBtn(t.link,'Copy website link'):'')+(t.form_link?copyBtn(t.form_link,'Copy Google Form link'):'')+'</div></div>'}
+function myLinkCard(t){if(!t)return '';return '<div class="adm-card adm-mylink"><p><b>Your registration links</b></p><p class="adm-mut">Share these with your students; nobody else sees what comes in through them, and your name is not shown. <b>Website link:</b> the registration lands in your <b>Leads</b> tab, where you add it as a student. <b>Google Form link:</b> the registration goes straight into your student list. Registrations without your link go to the owner.</p><div class="adm-bar">'+(t.link?'<code class="adm-code">'+E(t.link)+'</code>'+copyBtn(t.link,'Copy website link'):'')+(t.form_link?copyBtn(t.form_link,'Copy Google Form link'):'')+'</div></div>'}
 async function adminsTab(){var B=body();B.innerHTML='<h3>Admins</h3>'+skel(4);var d;try{d=await loadBranches(true)}catch(e){B.innerHTML='<p>'+E(String(e&&e.message||e))+'</p>';return}if(!onTab('ad'))return;
   var R=d.rows,un=R.find(function(b){return b.kind==='unassigned'});
-  B.innerHTML='<h3>Admins</h3><p class="adm-mut">You are the owner and see everything. Each admin sees only their own students and adds their own teachers and staff. Registrations come to an admin through their link; a registration without a (working) link lands in <b>Unassigned</b> for you to give to someone.</p>'+
+  B.innerHTML='<h3>Admins</h3><p class="adm-mut">You are the owner and see everything. Each admin sees only their own students and adds their own teachers and staff. An admin\'s website link puts registrations in their Leads tab; their Google Form link puts them straight into their student list (once the form has the Referral code question). A registration without a (working) link lands in <b>Unassigned</b> (Students and Leads) for you to give to someone.</p>'+
    '<div class="adm-bar"><button type="button" class="btn" id="adinv"'+T('adminInvite')+'>Add an admin</button>'+(un&&un.students?'<button type="button" class="btn outline" data-move="'+un.id+'"'+T('moveStudents')+'>Unassigned: '+un.students+' to give out</button>':'<span class="adm-mut">Unassigned: none waiting</span>')+'</div>'+
    '<div class="adm-scroll"><table class="adm adm-admins"><thead><tr><th>Team</th><th>Admin</th><th>Team members</th><th>Students</th><th>Links</th><th></th></tr></thead><tbody>'+R.map(function(b){var a=b.admin;
     return '<tr data-b="'+b.id+'"><td data-l="Team"><b>'+E(brLabel(b))+'</b>'+(b.disabled?' <span class="adm-tag">Switched off</span>':'')+'</td><td data-l="Admin">'+(b.kind==='admin'?(a?E(a.full_name||a.username||'')+(a.invite_pending?' <span class="adm-tag"'+T('invitePending')+'>Invite pending</span>':'')+(a.active?'':' <span class="adm-tag">No admin access</span>'):'<span class="adm-mut">Removed</span>'):'<span class="adm-mut">–</span>')+'</td><td data-l="Team members">'+b.team+'</td><td data-l="Students">'+b.students+(b.active?' <small class="adm-mut">('+b.active+' active)</small>':'')+'</td><td data-l="Links">'+copyBtn(b.link,'Website link')+copyBtn(b.form_link,'Google Form link')+'</td><td class="adm-a">'+
@@ -823,9 +825,30 @@ async function moveDlg(R,from,again){/* ADMIN (owner) only: the Admins tab */
     if(!(r.data&&r.data.ok)){m.textContent=err(r,'Could not move the students.');m.classList.add('adm-err');return}
     g.close();toast(r.data.moved+' moved');invalidate();BRANCHES=null;if(again)again()}}
 
+/* Website leads (registration.html): the server puts each in the team of its link code; staff/admins add them as students */
+async function leadsTab(){var B=body();B.innerHTML='<h3>Leads</h3>'+skel(4);var r=await inv('pro_leads',{});if(!onTab('ld'))return;
+  if(!(r.data&&r.data.ok)){B.innerHTML='<h3>Leads</h3><p>'+E(err(r,'Could not load the website leads.'))+'</p>';return}var L=r.data.rows;
+  B.innerHTML='<h3>Leads</h3><p class="adm-mut">People who sent the registration form on the website'+(ADMIN?' (each in the team of the link they came from; without a link: Unassigned)':' through your team\'s link')+'. Add one as a student once you have their email.</p>'+
+   (L.length?'<div class="adm-scroll"><table class="adm"><thead><tr><th>Date</th><th>Name</th><th>WhatsApp</th><th>Course</th>'+(ADMIN?'<th>Team</th>':'')+'<th>Status</th><th></th></tr></thead><tbody>'+L.map(function(x){
+    return '<tr data-l="'+E(x.id)+'"><td data-l="Date" class="adm-nw">'+E(d(x.created_at))+'</td><td data-l="Name"><b>'+E(x.name)+'</b>'+(x.is_test?' <span class="adm-tag">TEST</span>':'')+(x.message?'<small class="adm-mut adm-blk">'+E(x.message)+'</small>':'')+'</td><td data-l="WhatsApp">'+E(x.phone||'')+(x.email?'<br><small>'+E(x.email)+'</small>':'')+'</td><td data-l="Course">'+E(x.course)+' <small class="adm-mut">'+E(x.timing)+'</small></td>'+(ADMIN?'<td data-l="Team">'+E(x.branch_name||'')+'</td>':'')+
+     '<td data-l="Status">'+(x.enrollment_id?'Student '+E(x.student_id||'(pending)'):'New')+'</td><td class="adm-a">'+(!x.enrollment_id&&can('add_students')?'<button type="button" class="btn outline sm" data-ld="add"'+T('leadAdd')+'>Add as student</button>':'')+(!x.enrollment_id&&ADMIN?'<button type="button" class="btn outline sm" data-ld="give"'+T('leadGive')+'>Give to team</button>':'')+'</td></tr>'}).join('')+'</tbody></table></div>':'<p class="adm-mut">No website leads yet.</p>');
+  B.querySelectorAll('[data-ld]').forEach(function(b){b.onclick=function(){var x=L.find(function(y){return y.id===b.closest('[data-l]').dataset.l});if(!x)return;if(b.dataset.ld==='add')leadAddDlg(x,leadsTab);else leadGiveDlg(x,leadsTab)}})}
+function leadAddDlg(x,again){
+  var g=dlg('<h3>Add as student</h3><p class="adm-mut"><b>'+E(x.name)+'</b> becomes a pending student in the same team as the lead. Name and WhatsApp number come from the lead.</p><label>Email <input name="e" type="email" required maxlength="200" title="The student\'s email (their login and where documents go)." value="'+E(x.email&&x.email.indexOf('•')<0?x.email:'')+'"></label><label>Course <select name="c" required title="The course they are joining.">'+(A.copts?A.copts(''):'')+'</select></label>');
+  var f=g.querySelector('form'),m=g.querySelector('.adm-dmsg'),ok=f.querySelector('[value=ok]');ok.textContent='Add student';
+  f.onsubmit=async function(ev){if(ev.submitter&&ev.submitter.value==='cancel')return;ev.preventDefault();if(!f.reportValidity())return;ok.disabled=true;m.classList.remove('adm-err');
+    var res=await inv('pro_add_student',{lead_id:x.id,email:f.e.value.trim(),course_code:f.c.value});ok.disabled=false;
+    if(!(res.data&&res.data.ok)){m.textContent=err(res,'Could not add the student.');m.classList.add('adm-err');return}
+    g.close();toast('Added as a pending student');invalidate();if(again)again()}}
+function leadGiveDlg(x,again){loadBranches().then(function(d){var to=d.rows.filter(function(b){return b.kind!=='unassigned'&&!b.disabled});
+  var g=dlg('<h3>Give to team</h3><p class="adm-mut">Website lead <b>'+E(x.name)+'</b>.</p><label>Team <select name="to" required title="The team that gets this lead.">'+to.map(function(b){return '<option value="'+b.id+'">'+E(brLabel(b))+'</option>'}).join('')+'</select></label>');
+  var f=g.querySelector('form'),m=g.querySelector('.adm-dmsg'),ok=f.querySelector('[value=ok]');ok.textContent='Give';
+  f.onsubmit=async function(ev){if(ev.submitter&&ev.submitter.value==='cancel')return;ev.preventDefault();ok.disabled=true;var res=await inv('pro_lead_assign',{lead_id:x.id,to_branch:+f.to.value,scope_branch:0});ok.disabled=false;
+    if(!(res.data&&res.data.ok)){m.textContent=err(res,'Could not save.');m.classList.add('adm-err');return}g.close();toast('Lead given to the team');if(again)again()}},function(e){alert(String(e&&e.message||e))})}
+
 /* ---------- public API used by dfa-admin.js ---------- */
 return {
- tabs:{db:dashboardTab,bt:batchesTab,rm:remindersTab,ac:activityTab,dq:dataCheckTab,us:accountsTab,rv:reviewsTab,ad:adminsTab},scopeSel:scopeSel,wireScope:wireScope,
+ tabs:{db:dashboardTab,bt:batchesTab,rm:remindersTab,ac:activityTab,dq:dataCheckTab,us:accountsTab,rv:reviewsTab,ad:adminsTab,ld:leadsTab},scopeSel:scopeSel,wireScope:wireScope,
  decorate:decorate,counts:counts,pager:pager,invalidate:invalidate,studentQuery:studentQuery,barHtml:barHtml,wireBar:wireBar,
  histExtra:histExtra,payFields:payFields,uploadProof:uploadProof,mask:mask,privacyOn:privacyOn,exportDlg:exportDlg,
  cardAction:cardAction,confirmDlg:confirmDlg,reveal:reveal,flags:function(){return FLAGS},SLOTS:SLOTS,proofOk:proofOk,safeCell:safeCell,toCsv:toCsv,suggestCode:suggestCode,normPhone:normPhone,

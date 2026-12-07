@@ -4,7 +4,7 @@ import { cleanRef, applyDiscount, undoDiscount, planDue, parseOffsets, offsetsEr
 import { method as payMethod, type Inst } from "./plan.ts";
 import { testConfirmOk, testConfirmWord, expectSidOk, actorLabel, activityKind, proofBytesOk, PROOF_MIN, adjustmentMail, inviteLink, staffInviteMail, FIXED_ERR, INVITE_RESEND_MS, inviteRotated, inviteWaitSeconds } from "./prologic.ts";
 import { SITE } from "./templates.ts";
-import { OWNER_ONLY_ACTIONS, TEAM_ACTIONS, OWNER_SCOPE, teamGuard, handleBranch, adminInviteMail, branchNameOk, type Scope } from "./branch.ts";
+import { OWNER_ONLY_ACTIONS, TEAM_ACTIONS, OWNER_SCOPE, teamGuard, handleBranch, adminInviteMail, branchNameOk, actorNames, type Scope } from "./branch.ts";
 
 // scope: owner (all) or one admin's team (index.ts works it out); adminInvite: pro_admin_invite reuses the staff invite steps
 type Ctx = { json: (b: unknown, s?: number) => Response; today: () => string; pingSheets?: () => void; perms?: StaffPerms | null; scope?: Scope; adminInvite?: { branch: string } };
@@ -72,7 +72,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     if (g) return json(g.body, g.status);
   }
   {
-    const br = await handleBranch(db, body, uid, scope, { json, site: SITE, log: logActivity, pingSheets: ctx.pingSheets });
+    const br = await handleBranch(db, body, uid, scope, { json, site: SITE, log: logActivity, pingSheets: ctx.pingSheets, perms: ctx.perms });
     if (br) return br;
   }
   if (a === "pro_admin_resend") return handlePro(db, { ...body, action: "pro_staff_invite_resend" }, user, role, { ...ctx, adminInvite: { branch: "" } });
@@ -136,7 +136,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     if (withAudit && au) {
       if (!au.error) {
         const ids = [...new Set((au.data || []).map((h: any) => h.changed_by).filter(Boolean))];
-        const names = new Map(((ids.length ? (await db.from("profiles").select("id,full_name,username").in("id", ids)).data : []) || []).map((p: any) => [p.id, actorLabel(p)]));
+        const names = await actorNames(db, scope, ids as string[], actorLabel);   // a moved student's earlier team stays unnamed for the new team
         const lbl: Record<string, string> = { student_info: "Student details changed", payment_correct: "Payment corrected", payment_void: "Payment voided" };
         rows = rows.concat((au.data || []).map((h: any) => ({ id: "a" + h.id, enrollment_id: h.enrollment_id, actor_name: names.get(h.changed_by) || null, action: h.kind, summary: (lbl[h.kind] || h.kind) + ": " + (role === "admin" ? Object.keys(h.new_values || {}).map((k) => `${k} ${JSON.stringify((h.old_values || {})[k] ?? "")} → ${JSON.stringify(h.new_values[k])}`).join(", ") : Object.keys(h.new_values || {}).join(", ")).slice(0, 300) + (h.reason ? ` (${h.reason})` : ""), details: {}, created_at: h.changed_at, source: "audit" })));
       }
@@ -232,19 +232,30 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
   }
   if (a === "pro_add_student") {
     // the only way staff add a student: whitelisted columns, always pending, nothing issued or paid (B1)
+    // From a website lead: the student inherits the lead's team (read through my scope, so another team's lead is "not found").
+    let lead: any = null;
+    if (body.lead_id) {
+      const lid = String(body.lead_id); if (!/^[0-9a-f-]{36}$/.test(lid)) return json({ error: "Lead not found." }, 404);
+      lead = (await db.from("registration_leads").select("id,name,phone,email,branch_id,enrollment_id").eq("id", lid).maybeSingle()).data;
+      if (!lead) return json({ error: "Lead not found." }, 404);
+      if (lead.enrollment_id) return json({ error: "This lead is already a student.", code: "duplicate_lead" }, 409);
+      body = { ...body, full_name: body.full_name || lead.name, phone: body.phone || lead.phone, email: body.email || lead.email, source: "other" };
+    }
     const v = addStudentRow(body); if (v.error) return json({ error: v.error }, 400);
     const c = (await db.from("courses").select("code,name").eq("code", v.row!.course_code).maybeSingle()).data; if (!c) return json({ error: "Pick a course." }, 400);
     const dup = (await db.from("enrollments").select("id,status").eq("email", v.row!.email).eq("course_code", c.code).neq("status", "revoked").limit(1)).data || [];
     if (dup.length && !body.force) return json({ error: "This email is already registered for this course.", code: "duplicate" }, 409);
-    let addBranch: number | null = null;
-    if (scope.owner && Number(body.branch_id) > 0) {
+    let addBranch: number | null = lead ? Number(lead.branch_id) || null : null;
+    const leadOpen = !lead || !!(await db.from("branches").select("id").eq("id", Number(lead.branch_id)).eq("kind", "unassigned").maybeSingle()).data;
+    if (scope.owner && Number(body.branch_id) > 0 && leadOpen) {   // the owner picks a team (for a lead: only while it is Unassigned)
       const tb = (await db.from("branches").select("id,kind,disabled").eq("id", Number(body.branch_id)).maybeSingle()).data;
       if (!tb || tb.disabled) return json({ error: "Pick an active admin (or yourself)." }, 400);
       addBranch = Number(tb.id);
     }
     const ins = await db.from("enrollments").insert({ ...v.row, course_label: c.name, status: "pending", ...(addBranch ? { branch_id: addBranch } : {}) }).select("id,student_id,full_name").single();
     if (ins.error) return fail(json, a, uid, null, ins.error, "add");
-    await logActivity(db, uid, ins.data.id, "student_added", `Added ${ins.data.full_name} as pending (${c.code}, ${v.row!.source})`);
+    if (lead) { const lu = await db.from("registration_leads").update({ enrollment_id: ins.data.id }).eq("id", lead.id); if (lu.error) logErr(a, uid, lead.id, lu.error); }
+    await logActivity(db, uid, ins.data.id, "student_added", `Added ${ins.data.full_name} as pending (${c.code}, ${lead ? "from a website lead" : v.row!.source})`);
     let is_test = false;
     if (body.is_test === true && role === "admin") {
       // the creator ticked "TEST record" in the same form, so this is the confirmation; still one audit row
@@ -587,7 +598,8 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
         const pd = await db.rpc("invite_is_pending", { p_user: hit.id });
         if (pd.error) { logErr(a, uid, hit.id, pd.error); return json({ error: FIXED_ERR.resendCheck }, 500); }
         if (pd.data === true) return json({ error: "This email already has an invite. Use Resend invite on their row in the list below." }, 409);
-        return json({ error: "This email already has a login. Change their role to staff in the list below." }, 409);
+        // neutral: never tell an admin whether this email already has a website login
+        return json({ error: scope.owner ? "This email already has a login. Change their role to staff in the list below." : "This email can't be invited. Ask the owner to add this person." }, 409);
       }
       if ((r.data?.users || []).length < 200) break;
     }

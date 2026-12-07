@@ -50,7 +50,8 @@ export function applyPreset(name: string): StaffPerms {
 export const ACTION_PERM: Record<string, PermKey | "any"> = {
   status: "any",
   cert_images_status: "any",
-  pro_me: "any",            // owner -> admins -> staff: who am I (team name; an admin also gets their own registration link)
+  pro_me: "any",
+  pro_leads: "view_students",   // website leads of my team (contacts masked without see_contacts)            // owner -> admins -> staff: who am I (team name; an admin also gets their own registration link)
   pro_dashboard: "view_students",
   pro_students: "view_students",
   pro_doc_jobs: "view_students", /* R8: failed file-job errors on the card Files row (same people who can see the row) */
