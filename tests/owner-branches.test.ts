@@ -300,3 +300,14 @@ Deno.test("history names: a non-owner sees names only for their own team and the
   const all = await actorNames(fakeDb(() => ({ data: [{ id: "old", full_name: "Old Teacher" }] })), OWNER_SCOPE, ["old"], (p) => p.full_name);
   assertEquals(all.get("old"), "Old Teacher");
 });
+
+Deno.test("staff invite by an admin: a pending invite elsewhere gets the same neutral message", async () => {
+  const auth = { listUsers: () => ({ data: { users: [{ id: "u9", email: "pending@example.com" }] } }) };
+  const db = fakeDb(() => ({ data: null, error: null }), { auth, rpc: () => ({ data: true, error: null }) });
+  const r = await handlePro(db, { action: "pro_staff_invite", full_name: "TEST X", email: "pending@example.com" }, { id: "adm" }, "admin", ctxFor(A));
+  const b = await r!.json(); assertEquals(r!.status, 409);
+  assertFalse(/already has an invite|resend/i.test(b.error)); assertMatch(b.error, /can't be invited/);
+  const dbo = fakeDb(() => ({ data: null, error: null }), { auth, rpc: () => ({ data: true, error: null }) });
+  const ro = await handlePro(dbo, { action: "pro_staff_invite", full_name: "TEST X", email: "pending@example.com" }, { id: "own" }, "admin", ctxFor(OWNER_SCOPE));
+  assertMatch((await ro!.json()).error, /already has an invite/, "owner keeps the helpful message");
+});

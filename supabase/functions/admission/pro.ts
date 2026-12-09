@@ -597,7 +597,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
       if (hit) {
         const pd = await db.rpc("invite_is_pending", { p_user: hit.id });
         if (pd.error) { logErr(a, uid, hit.id, pd.error); return json({ error: FIXED_ERR.resendCheck }, 500); }
-        if (pd.data === true) return json({ error: "This email already has an invite. Use Resend invite on their row in the list below." }, 409);
+        if (pd.data === true) return json({ error: scope.owner ? "This email already has an invite. Use Resend invite on their row in the list below." : "This email can't be invited. Ask the owner to add this person." }, 409);
         // neutral: never tell an admin whether this email already has a website login
         return json({ error: scope.owner ? "This email already has a login. Change their role to staff in the list below." : "This email can't be invited. Ask the owner to add this person." }, 409);
       }
