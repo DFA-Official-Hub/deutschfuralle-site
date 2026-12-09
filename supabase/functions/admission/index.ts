@@ -14,6 +14,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { SAFE, safe, dbMessage, logServerError } from "./safeerr.ts";
 import { normalize as normPlan, next as nextInst, planCount, lockedRows, checkLocked, payLabel, settle, method as payMethod, type Inst } from "./plan.ts";
 import { resendPlan } from "./prologic.ts";
+import { resolveScope, scopeDb, scopeHeader, OWNER_ONLY_ACTIONS, cleanCode, actorNames, type Scope } from "./branch.ts";
 const CERT_SEL = "id,full_name,course_label,start_date,end_date,status,student_id,batch_code,certificate_no,certificate_code,certificate_issued_at,certificate_revoked_at,certificate_file,courses(name,level,duration_days)";
 async function imagesOn(db: any) { const { data } = await db.from("site_settings").select("value").eq("key", "certificate_images_public").maybeSingle(); return data?.value === "on"; }
 const cors = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-intake-token, x-region", "Access-Control-Allow-Methods": "POST, OPTIONS" };
@@ -365,7 +366,8 @@ async function cleanupDocJobs(db: any, days = 30) {
 Deno.serve((req) => MAIL_CTX.run({ lastId: null }, () => serveReq(req)));
 const serveReq = withAudit(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
-  const db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
+  // let: after the role check a non-owner gets a client limited to their own team (see branch.ts)
+  let db = createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false } });
   CUR = db;
   let body: any = {}, raw = "";
   try { raw = await req.text(); body = JSON.parse(raw); } catch { return json({ error: "bad json" }, 400); }
@@ -394,7 +396,13 @@ const serveReq = withAudit(async (req) => {
       const code = courseFrom(String(body.course || ""), String(body.level || ""));
       const { data: c } = code ? await db.from("courses").select("name,fee_pkr,old_fee_pkr").eq("code", code).maybeSingle() : { data: null };
       const label = c?.name || (body.course ? String(body.course).slice(0, 120) : (body.level ? `German ${String(body.level).trim()}` : null));
-      const ins = await db.from("enrollments").upsert({ email, full_name: name || null, course_code: code, course_label: label, receipt_url: receipt, sheet_row: Number(body.sheet_row) > 1 ? Math.floor(Number(body.sheet_row)) : null, source: "form", source_ref: String(body.ref || "").slice(0, 120) || null, phone: (String(body.phone || body.mobile || "").trim().slice(0, 30) || null) }, { onConflict: "source_ref", ignoreDuplicates: true }).select("id,confirmation_sent_at,student_id,batch_code").maybeSingle();
+      // owner -> admins: the admin link code (?a=..., carried by the form's prefilled "Referral code" question) picks the team;
+      // a missing, unknown or switched-off code lands in the owner's Unassigned queue. Nothing about the admin is sent back.
+      const bc = cleanCode(body.branch_code);
+      // no working code: Unassigned, unless the owner explicitly gave a website lead of the same person (email/phone) to a team
+      const brR = await db.rpc("branch_for_intake", { p_code: bc, p_email: email, p_phone: String(body.phone || body.mobile || "").slice(0, 30) || null });
+      const branchId = Number(brR.data) > 0 ? Number(brR.data) : Number((await db.from("branches").select("id").eq("kind", "unassigned").maybeSingle()).data?.id) || null;
+      const ins = await db.from("enrollments").upsert({ ...(branchId ? { branch_id: branchId } : {}), email, full_name: name || null, course_code: code, course_label: label, receipt_url: receipt, sheet_row: Number(body.sheet_row) > 1 ? Math.floor(Number(body.sheet_row)) : null, source: "form", source_ref: String(body.ref || "").slice(0, 120) || null, phone: (String(body.phone || body.mobile || "").trim().slice(0, 30) || null) }, { onConflict: "source_ref", ignoreDuplicates: true }).select("id,confirmation_sent_at,student_id,batch_code").maybeSingle();
       if (ins.error) return json({ error: safe("intake", ins.error, "intake") }, 500);
       if (!ins.data) {
         const ex = await db.from("enrollments").select("student_id,batch_code").eq("source_ref", String(body.ref || "").slice(0, 120)).maybeSingle();
@@ -651,13 +659,13 @@ const serveReq = withAudit(async (req) => {
       return json({ certificates: out });
     }
     const { data: p } = await db.from("profiles").select("role").eq("id", u.user.id).maybeSingle();
-    const role = p?.role === "admin" || p?.role === "staff" ? p.role : null;
+    // owner (profiles.role admin) -> admins (staff login that runs a team) -> staff; see branch.ts / migration 20261207090000
+    const rs = await resolveScope(db, u.user.id, p?.role);
+    const role = rs.role;
     if (!role) return json({ error: "forbidden" }, 403);
-    let perms: StaffPerms | null = null;
-    if (role === "staff") {
-      const row = (await db.from("staff_permissions").select("*").eq("user_id", u.user.id).maybeSingle()).data;
-      perms = parsePerms(row);
-    }
+    const perms: StaffPerms | null = rs.perms;
+    let scope: Scope = rs.scope;
+    if (!scope.owner && OWNER_ONLY_ACTIONS.has(String(body.action || ""))) return json({ error: "Only the owner can do this." }, 403);
     if (!allowed(role, String(body.action || ""), perms)) return json({ error: role === "staff" ? denyMessage(String(body.action || ""), perms) : "Only an admin can do this. Ask an admin, or ask for admin access." }, 403);
     if (!confirmOk(String(body.action || ""), body)) return json({ error: `Type ${CONFIRM_WORDS[String(body.action)]} to confirm.`, code: "confirm" }, 400);
     {
@@ -669,7 +677,30 @@ const serveReq = withAudit(async (req) => {
       const vs = cl.session_id ? (await db.from("verified_sessions").select("session_id").eq("session_id", cl.session_id).maybeSingle()).data : null;
       if (!vs) return json({ error: "Please confirm this sign-in first: reload the page and enter the code we emailed you.", code: "verify_session" }, 403);
     }
-    { const pr = await handlePro(db, body, u.user, role, { json, today: todayPk, pingSheets, perms }); if (pr) return pr; }
+    {
+      // Non-owner: every read/update/delete of a student table is limited to their team (scopeDb), and the database refuses any
+      // write outside it (x-dfa-branches header guard). The owner may narrow the lists to one team (body.scope_branch).
+      const hdr = scopeHeader(scope);
+      if (!scope.owner && !hdr) return json({ error: "forbidden" }, 403);   // fail closed: only an explicitly resolved owner scope runs unscoped
+      if (hdr) db = scopeDb(createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false }, global: { headers: { "x-dfa-branches": hdr } } }), hdr === "0" ? [] : scope.branches);
+      else if (Number(body.scope_branch) > 0) db = scopeDb(db, [Math.floor(Number(body.scope_branch))]);
+      if (hdr) {
+        // a record id from another team is "not found" (same answer as a wrong id)
+        const nf = (what = "Student") => json({ error: `${what} not found.` }, 404);
+        const one = async (t: string, v: unknown) => { const n = Number(v); return !(n > 0) || !!(await db.from(t).select("id").eq("id", n).maybeSingle()).data; };
+        if (!(await one("enrollments", body.id))) return nf();
+        if (Array.isArray(body.ids) && body.ids.length && !["pro_doc_jobs", "pro_students"].includes(String(body.action))) {
+          const ids = [...new Set(body.ids.map(Number).filter((x: number) => x > 0))].slice(0, 500) as number[];
+          const got = ids.length ? ((await db.from("enrollments").select("id").in("id", ids)).data || []).length : 0;
+          if (got !== ids.length) return nf();
+        }
+        if (!(await one("payments", body.payment_id))) return nf("Payment");
+        if (!(await one("fee_adjustments", body.adjustment_id))) return nf("Adjustment");
+        if (!(await one("email_log", body.log_id))) return nf("Email");
+        if (!(await one("batches", body.batch_id))) return nf("Batch");
+      }
+      const pr = await handlePro(db, body, u.user, role, { json, today: todayPk, pingSheets, perms, scope }); if (pr) return pr;
+    }
     if (body.action === "activate") {
       const id = Number(body.id);
       const patch: Record<string, unknown> = { status: "active", activated_by: u.user.id };
@@ -809,7 +840,7 @@ const serveReq = withAudit(async (req) => {
       if (!row || !row.enrollment_id) return json({ error: "Email not found." }, 404);
       if (!plan || (plan.kind === "adjustment" && !plan.items.length)) return json({ error: "This email can't be sent again from here. Use Send documents on the student card." }, 400);
       let r: any;
-      if (plan.kind === "adjustment") r = await handlePro(db, { action: "pro_adjust_mail", id: row.enrollment_id, adjustment_id: Number(plan.items[0].slice(4)) }, u.user, role, { json, today: todayPk, pingSheets });
+      if (plan.kind === "adjustment") r = await handlePro(db, { action: "pro_adjust_mail", id: row.enrollment_id, adjustment_id: Number(plan.items[0].slice(4)) }, u.user, role, { json, today: todayPk, pingSheets, scope });
       else { const x: any = await resendDocs(db, row.enrollment_id, plan.items, u.user.id, plan.kind === "resend" ? undefined : plan.kind); r = json(x, x.code || 200); }
       if (r.status < 300) await logActivity(db, u.user.id, row.enrollment_id, "email_resent", `Email sent again (${row.kind}${(row.items || []).length ? ": " + (row.items || []).join(", ") : ""})`, { email_log_id: row.id });
       return r;
@@ -900,7 +931,7 @@ const serveReq = withAudit(async (req) => {
       const reg = fromRegistration(await loadDetails(db, e));
       const hist = (await db.from("enrollment_audit").select("kind,reason,old_values,new_values,changed_at,changed_by,payment_id").eq("enrollment_id", e.id).order("changed_at", { ascending: false }).limit(30)).data || [];
       const ids = [...new Set(hist.map((h: any) => h.changed_by).filter(Boolean))];
-      const names = new Map(((ids.length ? (await db.from("profiles").select("id,username,full_name").in("id", ids)).data : []) || []).map((p: any) => [p.id, p.full_name || p.username || "Admin"]));
+      const names = await actorNames(db, scope, ids as string[], (p: any) => p.full_name || p.username || "Admin");   // earlier team unnamed for a moved student
       const raw = { ok: true, fields: INFO_FIELDS.map((f) => ({ key: f, label: infoLabel(f) })), registration: reg, has_registration: Object.values(reg).some(Boolean), overrides: e.student_info || {}, effective: effective(reg, e.student_info, e), login_email: e.email, has_certificate: !!(e.certificate_no && !e.certificate_revoked_at), history: hist.map((h: any) => ({ ...h, changed_by: names.get(h.changed_by) || "Admin" })) };
       if (role === "staff") {
         const see = !!(perms && perms.see_contacts);

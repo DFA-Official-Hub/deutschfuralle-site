@@ -4,7 +4,9 @@
 window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}
 // Auth-URL privacy: before any tag fires, drop Supabase auth params (code, access_token, refresh_token, token_hash, type, provider_*, expires_*, token_type) from the
 // query AND the hash. GA4, GoatCounter, Meta and dfa-track only ever see the cleaned URL. utm_*, gclid, fbclid and anchors are kept.
-(function(){var K=/^(code|access_token|refresh_token|token_hash|type|provider_token|provider_refresh_token|expires_at|expires_in|token_type)$/i,l=location;
+(function(){var K=/^(code|access_token|refresh_token|token_hash|type|provider_token|provider_refresh_token|expires_at|expires_in|token_type|a)$/i,l=location;
+// team link ?a=<code> (owner > admins): kept for this tab only (registration.html reads it), then dropped from the URL like the auth params
+try{var am=/[?&]a=([^&#]*)/.exec(l.search);if(am){var av=decodeURIComponent(am[1]).trim().toLowerCase();if(/^[a-z0-9]{10,24}$/.test(av))sessionStorage.setItem('dfa-ref',av)}}catch(e){}
 function sc(s,keep){var o=[];(s||'').split('&').forEach(function(kv){if(!kv)return;var k=kv.split('=')[0];try{k=decodeURIComponent(k.replace(/\+/g,' '))}catch(e){}if(!K.test(k)||(keep&&keep.test(k)))o.push(kv)});return o.join('&')}
 function cl(u,keep){var m=String(u||'').match(/^([^?#]*)(\?[^#]*)?(#[\s\S]*)?$/);if(!m)return '';var q=sc((m[2]||'').slice(1),keep),h=sc((m[3]||'').slice(1),keep);return m[1]+(q?'?'+q:'')+(h?'#'+h:'')}
 window.DFA_SCRUB=cl;window.DFA_CLEAN_URL=cl(l.href).replace(/#[\s\S]*$/,'');   // GA4 page_location has no fragment by default, keep it that way
@@ -77,12 +79,17 @@ if(!window.DFA_LIVE&&!d)window['ga-disable-G-L3X22MD03E']=true;})();
 <input id="reg-hp" name="website" tabindex="-1" autocomplete="off" style="position:absolute;left:-9999px" aria-hidden="true">
 <div class="row"><button class="btn" type="submit">Send via WhatsApp</button><button class="btn outline" type="button" onclick="sendForm(event,'mail')">Send via Email</button></div>
 </form>
-<p>Prefer the official form? <a href="https://forms.gle/52dXAoHidgKerPLR8">Open the DFA Registration Form (Google Forms)</a>.</p></section>
+<p>Prefer the official form? <a id="reg-gform" href="https://forms.gle/52dXAoHidgKerPLR8">Open the DFA Registration Form (Google Forms)</a>.</p></section>
 <section id="demo"><h2>Free Demo Class</h2><p>Choose "Free Demo Class" in the form above, or <a href="/whatsapp?text=Hi%20DFA%2C%20I%20would%20like%20a%20free%20demo%20class.">message us on WhatsApp</a>. Classes are live on Zoom.</p></section>
 <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
 <script>
 (function(){
   var FN='https://owmsddezprhrjiinznmq.supabase.co/functions/v1/leads', SITEKEY='0x4AAAAAAFn9s78EqGLy2pKx', tsId=null, tsToken='';
+  // Team link (?a=code): an opaque code that sends this registration to the right DFA team. It is only passed on (this tab only),
+  // never looked up here. GFORM_PREFILL = the Google Form's prefilled link for its "Referral code" question (ends with entry.NUMBER=).
+  var GFORM_PREFILL='';
+  var REF=(function(){var v='';try{v=(new URLSearchParams(location.search).get('a')||'').trim().toLowerCase();if(/^[a-z0-9]{10,24}$/.test(v))sessionStorage.setItem('dfa-ref',v);else v=sessionStorage.getItem('dfa-ref')||''}catch(e){v=''}return /^[a-z0-9]{10,24}$/.test(v)?v:''})();
+  (function(){var a=document.getElementById('reg-gform');if(a&&REF&&/^https:\/\/docs\.google\.com\/forms\/d\/e\/[A-Za-z0-9_-]{20,}\/viewform\?usp=pp_url&entry\.\d{5,12}=$/.test(GFORM_PREFILL))a.href=GFORM_PREFILL+REF})();
   function renderTs(){ if(window.turnstile&&!tsId&&/^0x/.test(SITEKEY)) tsId=turnstile.render('#reg-ts',{sitekey:SITEKEY,callback:function(k){tsToken=k},'expired-callback':function(){tsToken=''},'error-callback':function(){tsToken=''}}); }
   var iv=setInterval(function(){if(window.turnstile){clearInterval(iv);renderTs();}},200); setTimeout(function(){clearInterval(iv)},10000);
   function uuid(){return (crypto.randomUUID&&crypto.randomUUID())||'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,function(c){var r=Math.random()*16|0;return (c==='x'?r:(r&3|8)).toString(16)})}
@@ -95,7 +102,7 @@ if(!window.DFA_LIVE&&!d)window['ga-disable-G-L3X22MD03E']=true;})();
     function say(h){st.innerHTML=h;}
     var label=via==='wa'?'WhatsApp':'your email app';
     say('Sending… please wait a moment, then '+label+' opens.');
-    var txt='Hi DFA, I want to register'+(window.DFAAttr?DFAAttr.via():'')+'.\nName: '+g('n')+'\nWhatsApp: '+g('p')+'\nCourse: '+g('c')+'\nTiming: '+g('t')+(g('m')?'\nMessage: '+g('m'):'');
+    var txt='Hi DFA, I want to register'+(window.DFAAttr?DFAAttr.via():'')+'.\nName: '+g('n')+'\nWhatsApp: '+g('p')+'\nCourse: '+g('c')+'\nTiming: '+g('t')+(g('m')?'\nMessage: '+g('m'):'')+(REF?'\nRef: '+REF:'');
     var dest = via==='wa' ? '/whatsapp?text='+encodeURIComponent(txt)   // /whatsapp forwards to wa.me with the text; the number is only in whatsapp.html
              : 'mailto:contact.deutschfuralle@gmail.com?subject='+encodeURIComponent('DFA Registration: '+g('c'))+'&body='+encodeURIComponent(txt);
     var saved=false;
@@ -114,7 +121,7 @@ if(!window.DFA_LIVE&&!d)window['ga-disable-G-L3X22MD03E']=true;})();
     var body={action:'register',name:g('n'),phone:g('p'),course:g('c'),timing:g('t'),message:g('m'),via:via,
       consent:document.getElementById('rc').checked,consent_text:'I agree that DFA may contact me about courses',
       captcha:'',hp:document.getElementById('reg-hp').value,page:location.pathname,event_id:eid,
-      first_touch:window.DFAAttr?DFAAttr.first():{}};
+      first_touch:window.DFAAttr?DFAAttr.first():{},branch_code:REF||null};
     // Turnstile may still be 'Verifying…': wait up to 4 s for its token so the server can save the lead; the visitor is never held longer than ~6.5 s.
     function tok(){ if(!tsToken&&window.turnstile&&tsId!==null){try{tsToken=turnstile.getResponse(tsId)||''}catch(_){}} return tsToken; }
     function post(){

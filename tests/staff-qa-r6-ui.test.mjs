@@ -20,7 +20,7 @@ assert.equal(tm('2026-12-06T16:59:46Z'), '21:59');
 assert.equal(tm(''), '');
 
 // 3: a pending card's Payment (activation) form is admin-only: activation is admin-only on the server
-assert.match(ADM, /\(\(!MONEY&&!pend\)\|\|\(pend&&ROLE!=='admin'\)\?'':sec\(pend\?'Payment':'Fees and payments'/);
+assert.match(ADM, /\(\(!MONEY&&!pend\)\|\|\(pend&&!isFull\(\)\)\?'':sec\(pend\?'Payment':'Fees and payments'/);
 
 // 4: no "Show hidden email/phone" button without See contact details
 const rm = fn(PRO, 'rmask');
@@ -54,5 +54,5 @@ assert.notEqual(permSig('staff', T), permSig('admin', null));
 assert.match(PRO, /placeholder="Search name, email, phone, ID, batch'\+\(money\(\)\?', invoice':''\)\+'"/);
 assert.match(ADM, /placeholder="Search name, email, ID, batch'\+\(MONEY\?', invoice':''\)\+'"/);
 
-assert.ok(HTML.includes('dfa-admin-pro.js?v=19') && HTML.includes('dfa-admin.js?v=62'), 'cache-bust bumped');
+assert.ok(HTML.includes('dfa-admin-pro.js?v=23') && HTML.includes('dfa-admin.js?v=65'), 'cache-bust bumped');
 console.log('staff-qa-r6-ui.test.mjs: OK');

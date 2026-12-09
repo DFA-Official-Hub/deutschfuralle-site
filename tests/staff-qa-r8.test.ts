@@ -2,6 +2,7 @@
 import { assert, assertEquals, assertFalse, assertMatch } from "jsr:@std/assert@1";
 import { allowed, applyPreset, sanitizeJobError, visibleJobErrors, STAFF_DOC_ERR, JOB_ERR_MAX, ACTION_PERM } from "../supabase/functions/admission/prologic.ts";
 import { handlePro } from "../supabase/functions/admission/pro.ts";
+import { OWNER_SCOPE } from "../supabase/functions/admission/branch.ts";
 
 const src = (p: string) => Deno.readTextFileSync(new URL("../" + p, import.meta.url));
 const TEACHER = applyPreset("teacher");
@@ -75,7 +76,7 @@ Deno.test("R8: pro_doc_jobs is allowed for anyone who can already see the studen
 
 Deno.test("R8: pro_doc_jobs returns sanitised errors, keyed by enrollment, and hides receipt jobs without money", async () => {
   const db = fakeDb((c) => c.table === "doc_jobs" ? { data: JOBS } : { data: null });
-  const r = await handlePro(db, { action: "pro_doc_jobs", ids: [7, 8] }, admin, "admin", ctx);
+  const r = await handlePro(db, { action: "pro_doc_jobs", ids: [7, 8] }, admin, "admin", { ...ctx, scope: OWNER_SCOPE });
   assert(r); const b = await r.json();
   assertEquals(r.status, 200); assert(b.ok);
   assertEquals(b.jobs["7"].map((j: any) => j.kind).sort(), ["admission", "receipt"]);
@@ -90,7 +91,7 @@ Deno.test("R8: pro_doc_jobs returns sanitised errors, keyed by enrollment, and h
   const b3 = await r3!.json();
   assert(b3.jobs["7"].some((j: any) => j.kind === "receipt"));
   assertEquals(b3.jobs["7"].find((j: any) => j.kind === "receipt").last_error, STAFF_DOC_ERR);
-  const empty = await (await handlePro(db, { action: "pro_doc_jobs", ids: [] }, admin, "admin", ctx))!.json();
+  const empty = await (await handlePro(db, { action: "pro_doc_jobs", ids: [] }, admin, "admin", { ...ctx, scope: OWNER_SCOPE }))!.json();
   assertEquals(empty, { ok: true, jobs: {} });
 });
 
@@ -103,7 +104,7 @@ Deno.test("R8c: pro_staff_perms is idempotent and returns the stored flags", asy
     if (c.table === "staff_permissions" && c.op === "upsert") { upserts++; return { data: null, error: null }; }
     return { data: null, error: null };
   });
-  const r1 = await handlePro(dbSame, { action: "pro_staff_perms", user_id: "t-3", perms: teacher, disabled: false }, admin, "admin", ctx);
+  const r1 = await handlePro(dbSame, { action: "pro_staff_perms", user_id: "t-3", perms: teacher, disabled: false }, admin, "admin", { ...ctx, scope: OWNER_SCOPE });
   const b1 = await r1!.json();
   assertEquals(r1!.status, 200);
   assert(b1.ok);
@@ -123,7 +124,7 @@ Deno.test("R8c: pro_staff_perms is idempotent and returns the stored flags", asy
     if (c.table === "staff_permissions" && c.op === "upsert") return { data: null, error: null };
     return { data: null, error: null };
   });
-  const r2 = await handlePro(dbWrite, { action: "pro_staff_perms", user_id: "t-3", perms: teacher, disabled: false }, admin, "admin", ctx);
+  const r2 = await handlePro(dbWrite, { action: "pro_staff_perms", user_id: "t-3", perms: teacher, disabled: false }, admin, "admin", { ...ctx, scope: OWNER_SCOPE });
   const b2 = await r2!.json();
   assertEquals(r2!.status, 200);
   assert(b2.ok);

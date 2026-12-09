@@ -2,6 +2,7 @@
 import { assert, assertEquals, assertFalse, assertMatch } from "jsr:@std/assert@1";
 import { allowed, applyPreset, emptyPerms, PERM_KEYS, STAFF_PRESETS, batchLabel } from "../supabase/functions/admission/prologic.ts";
 import { handlePro, setInviteMailer } from "../supabase/functions/admission/pro.ts";
+import { OWNER_SCOPE } from "../supabase/functions/admission/branch.ts";
 
 const src = (p: string) => Deno.readTextFileSync(new URL("../" + p, import.meta.url));
 type Call = { table: string; op: string; args: unknown[]; chain: [string, unknown[]][] };
@@ -26,7 +27,7 @@ function fakeDb(answer: (c: Call) => any, auth: Record<string, any> = {}) {
   return { calls, authCalls, from: builder, rpc, auth: { admin } };
 }
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s });
-const ctx = { json, today: () => "2026-12-06" };
+const ctx = { json, today: () => "2026-12-06", scope: OWNER_SCOPE };   // these tests act as the owner: explicit owner scope (a missing scope is no access)
 const admin = { id: "admin-1" };
 setInviteMailer(async () => "sent");   // R4: invites go out through our own mailer; the R4 file tests what is sent
 const NEWID = "00000000-0000-0000-0000-0000000000aa";

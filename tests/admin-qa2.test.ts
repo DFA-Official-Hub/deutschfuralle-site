@@ -2,6 +2,7 @@
 import { assert, assertEquals, assertFalse, assertMatch } from "jsr:@std/assert@1";
 import { testConfirmOk, testConfirmWord, expectSidOk, actorLabel, activityKind, proofBytesOk, resendPlan, adjustmentMail, allowed } from "../supabase/functions/admission/prologic.ts";
 import { handlePro, setMailer } from "../supabase/functions/admission/pro.ts";
+import { OWNER_SCOPE } from "../supabase/functions/admission/branch.ts";
 
 const src = (p: string) => Deno.readTextFileSync(new URL("../" + p, import.meta.url));
 const IDX = src("supabase/functions/admission/index.ts"), SEC = src("supabase/functions/security/index.ts");
@@ -36,23 +37,23 @@ Deno.test("QA2-1: TEST mark needs the typed Student ID; the server checks it aga
   assertEquals(testConfirmWord(null), "TEST"); assert(testConfirmOk(null, "test"));
   const e = { id: 7, student_id: "DFA-2026-0099", full_name: "TEST Card" };
   const db = fakeDb((c) => c.table === "enrollments" ? { data: e } : c.op === "rpc" ? { data: { ok: true } } : { data: null });
-  const bad = await handlePro(db, { action: "pro_mark_test", id: 7, on: true, confirm: "DFA-2026-0012" }, { id: "a" }, "admin", ctx);
+  const bad = await handlePro(db, { action: "pro_mark_test", id: 7, on: true, confirm: "DFA-2026-0012" }, { id: "a" }, "admin", { ...ctx, scope: OWNER_SCOPE });
   assertEquals(bad!.status, 400); assertEquals((await bad!.json()).code, "confirm");
   assertFalse(db.calls.some((c) => c.op === "rpc" || c.table === "student_meta"));
-  const ok = await handlePro(db, { action: "pro_mark_test", id: 7, on: true, confirm: "DFA-2026-0099" }, { id: "a" }, "admin", ctx);
+  const ok = await handlePro(db, { action: "pro_mark_test", id: 7, on: true, confirm: "DFA-2026-0099" }, { id: "a" }, "admin", { ...ctx, scope: OWNER_SCOPE });
   assertEquals(ok!.status, 200);
   const rpc = db.calls.find((c) => c.table === "rpc:set_test_mark")!; assertEquals((rpc.args[0] as any).p_enr, 7); assertEquals((rpc.args[0] as any).p_actor, "a");
   assertFalse(db.calls.some((c) => c.table === "student_meta"), "no direct student_meta write: set_test_mark writes the row and its audit row together");
 });
 Deno.test("QA2-1: set_test_mark errors map to plain messages (already marked)", async () => {
   const db = fakeDb((c) => c.table === "enrollments" ? { data: { id: 7, student_id: "S1", full_name: "X" } } : c.op === "rpc" ? { error: { code: "23514", message: "DFA: Already marked TEST" } } : { data: null });
-  const r = await handlePro(db, { action: "pro_mark_test", id: 7, on: true, confirm: "S1" }, { id: "a" }, "admin", ctx);
+  const r = await handlePro(db, { action: "pro_mark_test", id: 7, on: true, confirm: "S1" }, { id: "a" }, "admin", { ...ctx, scope: OWNER_SCOPE });
   assertEquals(r!.status, 409); assertEquals((await r!.json()).error, "Already marked TEST");
 });
 Deno.test("QA2-1: a card bound to another student (expect_sid) changes nothing", async () => {
   assert(expectSidOk({ student_id: "A" }, "A")); assertFalse(expectSidOk({ student_id: "A" }, "B")); assert(expectSidOk({ student_id: "A" }, undefined)); assertFalse(expectSidOk(null, "A"));
   const db = fakeDb((c) => c.table === "enrollments" ? { data: { student_id: "DFA-2026-0012" } } : { data: null });
-  const r = await handlePro(db, { action: "pro_tags", id: 12, tags: ["x"], expect_sid: "DFA-2026-0099" }, { id: "a" }, "admin", ctx);
+  const r = await handlePro(db, { action: "pro_tags", id: 12, tags: ["x"], expect_sid: "DFA-2026-0099" }, { id: "a" }, "admin", { ...ctx, scope: OWNER_SCOPE });
   assertEquals(r!.status, 409); assertEquals((await r!.json()).code, "stale");
   assertFalse(db.calls.some((c) => ["update", "upsert", "insert", "delete", "rpc"].includes(c.op)));
 });
@@ -88,17 +89,17 @@ Deno.test("QA2-5: a 1×1 PNG or a tiny / fake file is refused, never saved", asy
   const body = new Uint8Array(400); body.set(png1);
   const storage = { list: () => Promise.resolve({ data: [{ name: "9-1764000000000.png", metadata: { size: 400, mimetype: "image/png" } }] }), remove: (p: string[]) => { removed = p; return Promise.resolve({ data: p }); }, download: () => Promise.resolve({ data: new Blob([body]) }) };
   const db = fakeDb((c) => c.table === "payments" && c.op === "select" ? { data: { id: 9, enrollment_id: 1, invoice_no: "INV-1" } } : { data: null }, storage);
-  const r = await handlePro(db, { action: "pro_proof_attach", payment_id: 9, path }, { id: "a" }, "admin", ctx);
+  const r = await handlePro(db, { action: "pro_proof_attach", payment_id: 9, path }, { id: "a" }, "admin", { ...ctx, scope: OWNER_SCOPE });
   assertEquals(r!.status, 400); assertMatch((await r!.json()).error, /1×1/); assertEquals(removed, [path]);
   assertFalse(db.calls.some((c) => c.op === "update"));
-  const up = await handlePro(db, { action: "pro_proof_upload", payment_id: 9, type: "image/png", size: 67 }, { id: "a" }, "admin", ctx);
+  const up = await handlePro(db, { action: "pro_proof_upload", payment_id: 9, type: "image/png", size: 67 }, { id: "a" }, "admin", { ...ctx, scope: OWNER_SCOPE });
   assertEquals(up!.status, 400);
 });
 Deno.test("QA2-5: a save that didn't stick is reported as a failure", async () => {
   const path = "payment-proofs/1/9-1764000000000.jpg"; const jpg = new Uint8Array(1000); jpg[0] = 0xff; jpg[1] = 0xd8;
   const storage = { list: () => Promise.resolve({ data: [{ name: "9-1764000000000.jpg", metadata: { size: 1000, mimetype: "image/jpeg" } }] }), remove: () => Promise.resolve({ data: [] }), download: () => Promise.resolve({ data: new Blob([jpg]) }) };
   const db = fakeDb((c) => c.table === "payments" && c.op === "select" ? { data: { id: 9, enrollment_id: 1, invoice_no: "INV-1" } } : c.op === "update" ? { data: null } : { data: null }, storage);
-  assertEquals((await handlePro(db, { action: "pro_proof_attach", payment_id: 9, path }, { id: "a" }, "admin", ctx))!.status, 400);
+  assertEquals((await handlePro(db, { action: "pro_proof_attach", payment_id: 9, path }, { id: "a" }, "admin", { ...ctx, scope: OWNER_SCOPE }))!.status, 400);
 });
 
 // ---- 6. email log ---------------------------------------------------------------------------------
@@ -114,10 +115,10 @@ Deno.test("QA2-6: discount / refund receipts are emailed and logged; resend plan
   const sent: any[] = []; setMailer(async (_db, e, kind, items, subject) => { sent.push({ e: e.id, kind, items, subject }); return { status: "sent" }; });
   const e = { id: 3, email: "t@test.local", full_name: "TEST A", student_id: "S1", invoice_no: "INV-1", fee_total: 25000, amount_paid: 25000, balance_due: 0, installment_plan: null };
   const db = fakeDb((c) => c.table === "enrollments" ? { data: e } : c.op === "rpc" ? { data: { id: 11, receipt_no: "RF-2026-0001", fee_after: 25000 } } : { data: null });
-  const r = await handlePro(db, { action: "pro_adjust", id: 3, kind: "refund", amount: 1000, reason: "TEST refund", approved_by: "admin" }, { id: "a" }, "admin", ctx);
+  const r = await handlePro(db, { action: "pro_adjust", id: 3, kind: "refund", amount: 1000, reason: "TEST refund", approved_by: "admin" }, { id: "a" }, "admin", { ...ctx, scope: OWNER_SCOPE });
   assertEquals(r!.status, 200); assertEquals((await r!.json()).email.status, "sent");
   assertEquals(sent[0], { e: 3, kind: "adjustment", items: ["ADJ:11", "RF-2026-0001"], subject: "Refund receipt RF-2026-0001 – Deutsch Für Alle" });
-  await handlePro(db, { action: "pro_adjust", id: 3, kind: "refund", amount: 1000, reason: "TEST refund", approved_by: "admin", email: false }, { id: "a" }, "admin", ctx);
+  await handlePro(db, { action: "pro_adjust", id: 3, kind: "refund", amount: 1000, reason: "TEST refund", approved_by: "admin", email: false }, { id: "a" }, "admin", { ...ctx, scope: OWNER_SCOPE });
   assertEquals(sent.length, 1, "unticked = no email");
   setMailer(null);
 });
@@ -135,7 +136,7 @@ Deno.test("QA2-8: Who shows the login name, not the brand name in full_name", as
   assertMatch(MIG, /coalesce\(nullif\(p\.username, ''\), nullif\(p\.full_name, ''\), 'Staff'\)/);
   const db = fakeDb((c) => c.table === "admin_activity" ? { data: [{ id: 1, enrollment_id: null, actor: "u1", actor_name: "Deutsch Für Alle", action: "export", summary: "x", created_at: "2026-11-25T00:00:00Z" }] }
     : c.table === "profiles" ? { data: [{ id: "u1", username: "zain", full_name: "Deutsch Für Alle" }] } : { data: [] });
-  const r = await (await handlePro(db, { action: "pro_activity", kind: "export" }, { id: "a" }, "admin", ctx))!.json();
+  const r = await (await handlePro(db, { action: "pro_activity", kind: "export" }, { id: "a" }, "admin", { ...ctx, scope: OWNER_SCOPE }))!.json();
   assertEquals(r.rows[0].actor_name, "zain"); assertFalse("actor" in r.rows[0]);
 });
 
@@ -155,17 +156,17 @@ Deno.test("QA2-2: security check reads in parallel, alert mail in the background
 });
 Deno.test("QA2-1: the Student ID cross-check also guards non-pro actions (certify, activate, cert_*)", async () => {
   const db = fakeDb((c) => c.table === "enrollments" ? { data: { student_id: "DFA-2026-0012" } } : { data: null });
-  const r = await handlePro(db, { action: "certify", id: 12, expect_sid: "DFA-2026-0099" }, { id: "a" }, "admin", ctx);
+  const r = await handlePro(db, { action: "certify", id: 12, expect_sid: "DFA-2026-0099" }, { id: "a" }, "admin", { ...ctx, scope: OWNER_SCOPE });
   assertEquals(r!.status, 409);
-  const ok = await handlePro(db, { action: "certify", id: 12, expect_sid: "DFA-2026-0012" }, { id: "a" }, "admin", ctx);
+  const ok = await handlePro(db, { action: "certify", id: 12, expect_sid: "DFA-2026-0012" }, { id: "a" }, "admin", { ...ctx, scope: OWNER_SCOPE });
   assertEquals(ok, null, "matching ID: index.ts carries on with the action");
 });
 Deno.test("QA2-8: a TEST tick on Add student is honoured for admins only, with one audit row via set_test_mark", async () => {
   const db = fakeDb((c) => c.table === "courses" ? { data: { code: "a1-normal", name: "A1" } } : c.table === "enrollments" && c.op === "insert" ? { data: { id: 50, student_id: null, full_name: "TEST Ali" } } : c.op === "rpc" ? { data: { ok: true } } : { data: [] });
   const body = { action: "pro_add_student", email: "t@test.local", full_name: "TEST Ali", course_code: "a1-normal", is_test: true };
-  const r = await (await handlePro(db, body, { id: "a" }, "admin", ctx))!.json();
+  const r = await (await handlePro(db, body, { id: "a" }, "admin", { ...ctx, scope: OWNER_SCOPE }))!.json();
   assert(r.ok && r.is_test); assertEquals(db.calls.filter((c) => c.table === "rpc:set_test_mark").length, 1);
   const db2 = fakeDb((c) => c.table === "courses" ? { data: { code: "a1-normal", name: "A1" } } : c.table === "enrollments" && c.op === "insert" ? { data: { id: 51, student_id: null, full_name: "TEST Ali" } } : { data: [] });
-  const r2 = await (await handlePro(db2, body, { id: "s" }, "staff", ctx))!.json();
+  const r2 = await (await handlePro(db2, body, { id: "s" }, "staff", { ...ctx, scope: { owner: false, branches: [11], branch: 11 } }))!.json();   // B27-1: a real staff/team-admin request always carries its (non-owner) scope
   assertFalse(r2.is_test); assertFalse(db2.calls.some((c) => c.op === "rpc"));
 });

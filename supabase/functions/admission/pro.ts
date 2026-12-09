@@ -4,8 +4,10 @@ import { cleanRef, applyDiscount, undoDiscount, planDue, parseOffsets, offsetsEr
 import { method as payMethod, type Inst } from "./plan.ts";
 import { testConfirmOk, testConfirmWord, expectSidOk, actorLabel, activityKind, proofBytesOk, PROOF_MIN, adjustmentMail, inviteLink, staffInviteMail, FIXED_ERR, INVITE_RESEND_MS, inviteRotated, inviteWaitSeconds } from "./prologic.ts";
 import { SITE } from "./templates.ts";
+import { OWNER_ONLY_ACTIONS, TEAM_ACTIONS, NO_ACCESS_SCOPE, teamGuard, handleBranch, adminInviteMail, branchNameOk, actorNames, type Scope } from "./branch.ts";
 
-type Ctx = { json: (b: unknown, s?: number) => Response; today: () => string; pingSheets?: () => void; perms?: StaffPerms | null };
+// scope: owner (all) or one admin's team (index.ts works it out); adminInvite: pro_admin_invite reuses the staff invite steps
+type Ctx = { json: (b: unknown, s?: number) => Response; today: () => string; pingSheets?: () => void; perms?: StaffPerms | null; scope?: Scope; adminInvite?: { branch: string } };
 const pkr = (n: number) => "PKR " + Number(n || 0).toLocaleString("en-US");
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -62,6 +64,22 @@ async function testIds(db: any): Promise<Set<number>> {
 export async function handlePro(db: any, body: any, user: { id: string; email?: string }, role: Role, ctx: Ctx): Promise<Response | null> {
   const { json } = ctx, a = String(body.action || ""), uid = user.id;
   const id = Number(body.id);
+  const scope = ctx.scope || NO_ACCESS_SCOPE;   // fail closed: a missing scope is no access, never the owner
+  // Owner -> admins -> staff: owner-only actions (index.ts refuses them too), and staff actions only on my own team
+  if (OWNER_ONLY_ACTIONS.has(a) && !scope.owner) return json({ error: "Only the owner can do this." }, 403);
+  if ((TEAM_ACTIONS.has(a) && !ctx.adminInvite) || a === "pro_admin_resend") {
+    const g = await teamGuard(db, scope, String(body.user_id || ""), uid, { adminTarget: a === "pro_admin_resend" });
+    if (g) return json(g.body, g.status);
+  }
+  {
+    const br = await handleBranch(db, body, uid, scope, { json, site: SITE, log: logActivity, pingSheets: ctx.pingSheets, perms: ctx.perms });
+    if (br) return br;
+  }
+  if (a === "pro_admin_resend") return handlePro(db, { ...body, action: "pro_staff_invite_resend" }, user, role, { ...ctx, adminInvite: { branch: "" } });
+  if (a === "pro_admin_invite") {
+    const bn = branchNameOk(body.branch_name ?? body.full_name); if (!bn) return json({ error: "Enter a name for the admin's team (2 to 80 letters)." }, 400);
+    return handlePro(db, { ...body, action: "pro_staff_invite", preset: "none" }, user, role, { ...ctx, adminInvite: { branch: bn } });
+  }
   // QA2: the browser sends the Student ID shown on the card; a card that re-rendered under the cursor can't change someone else.
   // Checked here for every action (index.ts calls handlePro first), not only the pro_ ones.
   if (id > 0 && body.expect_sid) {
@@ -118,7 +136,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     if (withAudit && au) {
       if (!au.error) {
         const ids = [...new Set((au.data || []).map((h: any) => h.changed_by).filter(Boolean))];
-        const names = new Map(((ids.length ? (await db.from("profiles").select("id,full_name,username").in("id", ids)).data : []) || []).map((p: any) => [p.id, actorLabel(p)]));
+        const names = await actorNames(db, scope, ids as string[], actorLabel);   // a moved student's earlier team stays unnamed for the new team
         const lbl: Record<string, string> = { student_info: "Student details changed", payment_correct: "Payment corrected", payment_void: "Payment voided" };
         rows = rows.concat((au.data || []).map((h: any) => ({ id: "a" + h.id, enrollment_id: h.enrollment_id, actor_name: names.get(h.changed_by) || null, action: h.kind, summary: (lbl[h.kind] || h.kind) + ": " + (role === "admin" ? Object.keys(h.new_values || {}).map((k) => `${k} ${JSON.stringify((h.old_values || {})[k] ?? "")} → ${JSON.stringify(h.new_values[k])}`).join(", ") : Object.keys(h.new_values || {}).join(", ")).slice(0, 300) + (h.reason ? ` (${h.reason})` : ""), details: {}, created_at: h.changed_at, source: "audit" })));
       }
@@ -214,15 +232,32 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
   }
   if (a === "pro_add_student") {
     // the only way staff add a student: whitelisted columns, always pending, nothing issued or paid (B1)
+    // From a website lead: the student inherits the lead's team (read through my scope, so another team's lead is "not found").
+    let lead: any = null;
+    if (body.lead_id) {
+      const lid = String(body.lead_id); if (!/^[0-9a-f-]{36}$/.test(lid)) return json({ error: "Lead not found." }, 404);
+      lead = (await db.from("registration_leads").select("id,name,phone,email,branch_id,enrollment_id").eq("id", lid).maybeSingle()).data;
+      if (!lead) return json({ error: "Lead not found." }, 404);
+      if (lead.enrollment_id) return json({ error: "This lead is already a student.", code: "duplicate_lead" }, 409);
+      body = { ...body, full_name: body.full_name || lead.name, phone: body.phone || lead.phone, email: body.email || lead.email, source: "other" };
+    }
     const v = addStudentRow(body); if (v.error) return json({ error: v.error }, 400);
     const c = (await db.from("courses").select("code,name").eq("code", v.row!.course_code).maybeSingle()).data; if (!c) return json({ error: "Pick a course." }, 400);
     const dup = (await db.from("enrollments").select("id,status").eq("email", v.row!.email).eq("course_code", c.code).neq("status", "revoked").limit(1)).data || [];
     if (dup.length && !body.force) return json({ error: "This email is already registered for this course.", code: "duplicate" }, 409);
-    const ins = await db.from("enrollments").insert({ ...v.row, course_label: c.name, status: "pending" }).select("id,student_id,full_name").single();
+    let addBranch: number | null = lead ? Number(lead.branch_id) || null : null;
+    const leadOpen = !lead || !!(await db.from("branches").select("id").eq("id", Number(lead.branch_id)).eq("kind", "unassigned").maybeSingle()).data;
+    if (scope.owner && Number(body.branch_id) > 0 && leadOpen) {   // the owner picks a team (for a lead: only while it is Unassigned)
+      const tb = (await db.from("branches").select("id,kind,disabled").eq("id", Number(body.branch_id)).maybeSingle()).data;
+      if (!tb || tb.disabled) return json({ error: "Pick an active admin (or yourself)." }, 400);
+      addBranch = Number(tb.id);
+    }
+    const ins = await db.from("enrollments").insert({ ...v.row, course_label: c.name, status: "pending", ...(addBranch ? { branch_id: addBranch } : {}) }).select("id,student_id,full_name").single();
     if (ins.error) return fail(json, a, uid, null, ins.error, "add");
-    await logActivity(db, uid, ins.data.id, "student_added", `Added ${ins.data.full_name} as pending (${c.code}, ${v.row!.source})`);
+    if (lead) { const lu = await db.from("registration_leads").update({ enrollment_id: ins.data.id }).eq("id", lead.id); if (lu.error) logErr(a, uid, lead.id, lu.error); }
+    await logActivity(db, uid, ins.data.id, "student_added", `Added ${ins.data.full_name} as pending (${c.code}, ${lead ? "from a website lead" : v.row!.source})`);
     let is_test = false;
-    if (body.is_test === true && role === "admin") {
+    if (body.is_test === true && scope.owner) {   // B27-1: the TEST tick on add is the owner's alone
       // the creator ticked "TEST record" in the same form, so this is the confirmation; still one audit row
       const t = await db.rpc("set_test_mark", { p_enr: ins.data.id, p_on: true, p_actor: uid, p_reason: "ticked when the record was added" });
       is_test = !t.error;
@@ -441,6 +476,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const target = String(body.user_id || ""), r0 = String(body.role || "");
     if (!["user", "staff", "admin"].includes(r0)) return json({ error: "Pick user, staff or admin." }, 400);
     if (target === uid) return json({ error: "You can't change your own role. Ask another admin." }, 400);
+    if ((await db.from("branches").select("id").eq("admin_user", target).maybeSingle()).data) return json({ error: "This account is an admin. Use the Admins tab (switch off or remove)." }, 400);
     const cur = (await db.from("profiles").select("role,username").eq("id", target).maybeSingle()).data; if (!cur) return json({ error: "Account not found." }, 404);
     // the last-admin rule is enforced in the DB (profiles_keep_one_admin, serialised), so two demotions can't race
     const up = await db.from("profiles").update({ role: r0 }).eq("id", target).eq("role", cur.role).select("id").maybeSingle();
@@ -450,7 +486,14 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     return json({ ok: true, role: r0 });
   }
   if (a === "pro_accounts") {
-    const prof = (await db.from("profiles").select("*").order("created_at", { ascending: false }).limit(2000)).data || [];
+    // an admin sees only their own team (their staff rows, never other admins, the owner or website users)
+    const teamIds = scope.owner ? null : (((await db.from("staff_permissions").select("user_id")).data || []) as any[]).map((r) => String(r.user_id));
+    const brs = (((await db.from("branches").select("id,kind,name,admin_user,disabled")).data || []) as any[]);
+    const adminOf = new Map<string, any>(brs.filter((b) => b.admin_user).map((b) => [String(b.admin_user), b]));
+    const brName = new Map<number, string>(brs.map((b) => [Number(b.id), b.kind === "owner" ? "Owner" : b.kind === "unassigned" ? "Unassigned" : b.name]));
+    let profQ = db.from("profiles").select("*").order("created_at", { ascending: false }).limit(2000);
+    if (teamIds) profQ = profQ.in("id", teamIds.filter((x) => x !== uid && !adminOf.has(x)).concat(["00000000-0000-0000-0000-000000000000"])).eq("role", "staff");
+    const prof = (await profQ).data || [];
     const meta = new Map<string, any>(((await db.from("account_meta").select("*")).data || []).map((m: any) => [m.user_id, m]));
     const staffP = new Map<string, any>(((await db.from("staff_permissions").select("*")).data || []).map((m: any) => [m.user_id, m]));
     const users = new Map<string, any>(); for (let page = 1; page <= 20; page++) { const r = await db.auth.admin.listUsers({ page, perPage: 200 }); const l = r.data?.users || []; for (const u of l) users.set(u.id, u); if (l.length < 200) break; }
@@ -461,7 +504,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const pending = new Set<string>(((pend.data as unknown[]) || []).map((x) => String(x)));
     // R6: when the last invite went out and how long until Resend is allowed (the UI shows it on the row)
     const sends = new Map<string, string>(pending.size ? (((await db.from("staff_invite_sends").select("user_id,sent_at").in("user_id", [...pending])).data || []) as any[]).map((x) => [String(x.user_id), String(x.sent_at)]) : []);
-    return json({ ok: true, me: uid, rows: prof.map((p: any) => { const u = users.get(p.id) || {}; const em = String(u.email || "").toLowerCase(); const sp = p.role === "staff" ? parsePerms(staffP.get(p.id)) : null; return { id: p.id, username: p.username, full_name: p.full_name, country: p.country, phone: p.phone, role: p.role, created_at: p.created_at, email: em, confirmed: !!u.email_confirmed_at, last_sign_in_at: u.last_sign_in_at || null, is_test: !!meta.get(p.id)?.is_test, enrolled: enr.filter((x: any) => x.email === em).map((x: any) => x.status), perms: sp, disabled: !!(sp && sp.disabled), pending_invite: pending.has(String(p.id)), ...(pending.has(String(p.id)) ? { invite_sent_at: sends.get(String(p.id)) || null, resend_in: inviteWaitSeconds(sends.get(String(p.id)), Date.now()) } : {}) }; }) });
+    return json({ ok: true, me: uid, rows: prof.map((p: any) => { const u = users.get(p.id) || {}; const em = String(u.email || "").toLowerCase(); const sp = p.role === "staff" ? parsePerms(staffP.get(p.id)) : null; return { id: p.id, username: p.username, full_name: p.full_name, country: p.country, phone: p.phone, role: p.role, created_at: p.created_at, email: em, confirmed: !!u.email_confirmed_at, last_sign_in_at: u.last_sign_in_at || null, is_test: !!meta.get(p.id)?.is_test, enrolled: enr.filter((x: any) => x.email === em).map((x: any) => x.status), perms: sp, disabled: !!(sp && sp.disabled), ...(adminOf.has(String(p.id)) ? { admin_of: { id: adminOf.get(String(p.id)).id, name: adminOf.get(String(p.id)).name, disabled: !!adminOf.get(String(p.id)).disabled } } : {}), ...(p.role === "staff" && staffP.get(p.id) ? { branch_id: staffP.get(p.id).branch_id, branch_name: brName.get(Number(staffP.get(p.id).branch_id)) || null } : {}), pending_invite: pending.has(String(p.id)), ...(pending.has(String(p.id)) ? { invite_sent_at: sends.get(String(p.id)) || null, resend_in: inviteWaitSeconds(sends.get(String(p.id)), Date.now()) } : {}) }; }) });
   }
   if (a === "pro_account_test") {
     const target = String(body.user_id || ""); if (target === uid) return json({ error: "That's your own account." }, 400);
@@ -536,7 +579,15 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const email = String(body.email || "").trim().toLowerCase();
     const name = String(body.full_name || "").trim().slice(0, 100);
     const preset = String(body.preset || "none").trim() || "none";
-    if (!name || name.length < 2) return json({ error: "Enter the staff member's name." }, 400);
+    if (!name || name.length < 2) return json({ error: ctx.adminInvite ? "Enter the admin's name." : "Enter the staff member's name." }, 400);
+    // owner -> admins -> staff: which team the new staff member joins (admin: always their own; owner: any active team, default the owner's)
+    let teamBranch: number | null = scope.owner ? null : scope.branch;
+    if (!ctx.adminInvite && scope.owner && Number(body.branch_id) > 0) {
+      const tb = (await db.from("branches").select("id,kind,disabled").eq("id", Number(body.branch_id)).maybeSingle()).data;
+      if (!tb || tb.kind === "unassigned" || tb.disabled) return json({ error: "Pick an active admin (or yourself) for this staff member." }, 400);
+      teamBranch = Number(tb.id);
+    }
+    if (!scope.owner && !teamBranch) return json({ error: "Only an admin can do this." }, 403);
     if (!/^[^@\s]+@[^@\s]+\.[a-z]{2,}$/i.test(email) || email.length > 120) return json({ error: "Enter a valid email address." }, 400);
     if (preset !== "none" && !Object.prototype.hasOwnProperty.call(STAFF_PRESETS, preset)) return json({ error: "Pick None, Teacher or Front desk." }, 400);
     // already has a login? don't invite again — the admin can change the role on the list
@@ -546,8 +597,9 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
       if (hit) {
         const pd = await db.rpc("invite_is_pending", { p_user: hit.id });
         if (pd.error) { logErr(a, uid, hit.id, pd.error); return json({ error: FIXED_ERR.resendCheck }, 500); }
-        if (pd.data === true) return json({ error: "This email already has an invite. Use Resend invite on their row in the list below." }, 409);
-        return json({ error: "This email already has a login. Change their role to staff in the list below." }, 409);
+        if (pd.data === true) return json({ error: scope.owner ? "This email already has an invite. Use Resend invite on their row in the list below." : "This email can't be invited. Ask the owner to add this person." }, 409);
+        // neutral: never tell an admin whether this email already has a website login
+        return json({ error: scope.owner ? "This email already has a login. Change their role to staff in the list below." : "This email can't be invited. Ask the owner to add this person." }, 409);
       }
       if ((r.data?.users || []).length < 200) break;
     }
@@ -558,8 +610,10 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     const id = gl.data?.user?.id;
     const tokenHash = gl.data?.properties?.hashed_token;
     // don't leave a half-made login behind: remove the account this call just created
+    let newBranch: number | null = null;
     const rollback = async (why: string, e: unknown) => {
       logErr(a, uid, id || null, e);
+      if (newBranch) { try { await db.from("branches").delete().eq("id", newBranch); } catch (_) { /* best effort */ } }
       let cleaned = true; if (id) { try { const d = await db.auth.admin.deleteUser(id); if (d?.error) cleaned = false; } catch (_) { cleaned = false; } }
       await logActivity(db, uid, null, "staff_invite_failed", `Invite for ${name} failed${cleaned ? " (nothing was kept)" : " (login left behind, remove it in Accounts)"}`, { user_id: id || null, why });
       return cleaned;
@@ -569,19 +623,34 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     // This runs as service_role: it must never need schema private (see migration 20261125220000).
     const up = await db.from("profiles").update({ role: "staff", full_name: name }).eq("id", id);
     if (up.error) { const c = await rollback("promote", up.error); return json({ error: "Could not set up the staff account. Try again." + (c ? "" : " A login was left behind: find it in Accounts.") }, 500); }
+    let newCode: string | null = null;
+    if (ctx.adminInvite) {
+      // the admin's own team (branch) with its registration link code; their own permissions row moves into it
+      const bi = await db.from("branches").insert({ kind: "admin", name: ctx.adminInvite.branch, admin_user: id, created_by: uid }).select("id,code").single();
+      if (bi.error || !bi.data) { const c = await rollback("branch", bi.error || { message: "no branch row" }); return json({ error: "Could not set up the admin. Try again." + (c ? "" : " A login was left behind: find it in Accounts.") }, 500); }
+      newBranch = Number(bi.data.id); newCode = bi.data.code; teamBranch = newBranch;
+    }
+    if (teamBranch) {
+      const tu = await db.from("staff_permissions").upsert({ user_id: id, branch_id: teamBranch, updated_at: new Date().toISOString(), updated_by: uid });
+      if (tu.error) { const c = await rollback("team", tu.error); return json({ error: "Could not set up the account. Try again." + (c ? "" : " A login was left behind: find it in Accounts.") }, 500); }
+    }
     const perms = applyPreset(preset);
     let presetOk = true;
     if (preset !== "none") {
-      const pu = await db.from("staff_permissions").upsert({ user_id: id, updated_at: new Date().toISOString(), updated_by: uid, disabled: false, ...Object.fromEntries(PERM_KEYS.map((k) => [k, perms[k]])) });
+      const pu = await db.from("staff_permissions").upsert({ user_id: id, ...(teamBranch ? { branch_id: teamBranch } : {}), updated_at: new Date().toISOString(), updated_by: uid, disabled: false, ...Object.fromEntries(PERM_KEYS.map((k) => [k, perms[k]])) });
       presetOk = !pu.error; if (pu.error) logErr(a, uid, id, pu.error);
     }
     // the email is the last step: if it cannot go out, nothing is kept (an invite nobody can open is worse than an error)
-    const mail = staffInviteMail(name, inviteLink(SITE, tokenHash), SITE);
+    const mail = (ctx.adminInvite ? adminInviteMail : staffInviteMail)(name, inviteLink(SITE, tokenHash), SITE);
     // R6: the first send also starts the 5-minute window (every send path goes through invite_send_claim); a failure is logged, not hidden
     try { const cl = await db.rpc("invite_send_claim", { p_user: id, p_window_seconds: INVITE_RESEND_MS / 1000 }); if (cl?.error) logErr(a, uid, id, cl.error); } catch (x) { logErr(a, uid, id, x); }
     let sent = "error";
     if (INVITE_MAILER) { try { sent = await INVITE_MAILER(email, mail.subject, mail.text); } catch (x) { logErr(a, uid, id, { message: "mail: " + String((x as Error)?.message || x).replace(tokenHash, "[token]") }); } }
     if (sent !== "sent") { const c = await rollback("mail_" + (sent === "error" ? "failed" : sent), { message: "invite email not sent: " + sent }); return json({ error: FIXED_ERR.inviteMail + (c ? "" : " A login was left behind: find it in Accounts.") }, 502); }
+    if (ctx.adminInvite) {
+      await logActivity(db, uid, null, "admin_invited", `Invited ${name} as admin (team: ${ctx.adminInvite.branch})`, { user_id: id, branch_id: newBranch });
+      return json({ ok: true, id, invited: true, emailed: true, branch_id: newBranch, has_code: !!newCode });
+    }
     const label = preset === "teacher" ? "Teacher" : preset === "front_desk" ? "Front desk" : "none";
     await logActivity(db, uid, null, "staff_invited", presetOk ? `Invited ${name} as staff (preset: ${label}${preset === "none" ? ", all permissions off" : ""})` : `Invited ${name} as staff (all permissions off; preset ${label} could not be saved)`, { user_id: id, preset, perms: presetOk ? perms : emptyPerms() });
     return json({ ok: true, id, invited: true, emailed: true, preset: presetOk ? preset : "none", perms: presetOk ? perms : emptyPerms(), ...(presetOk ? {} : { warning: "Invite sent, but the preset could not be saved. Open Permissions to set it." }) });
@@ -622,7 +691,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     if (!tokenHash) return await failed("link", { message: "generateLink returned no token" }, FIXED_ERR.resendLink, 500);
     const fp1 = await db.rpc("invite_token_fingerprint", { p_user: target });
     if (fp1.error || !inviteRotated(fp0.data, fp1.data)) return await failed("link_not_replaced", fp1.error || { message: "invite token unchanged after generateLink" }, FIXED_ERR.resendLink, 500);
-    const mail = staffInviteMail(who, inviteLink(SITE, tokenHash), SITE, { again: true });
+    const mail = (ctx.adminInvite ? adminInviteMail : staffInviteMail)(who, inviteLink(SITE, tokenHash), SITE, { again: true });
     let sent = "error";
     if (INVITE_MAILER) { try { sent = await INVITE_MAILER(String(u.email).toLowerCase(), mail.subject, mail.text); } catch (x) { logErr(a, uid, target, { message: "mail: " + String((x as Error)?.message || x).replace(tokenHash, "[token]") }); } }
     // only "sent" (the provider accepted it) counts; "off", "error" or anything else is a failure with the fixed text

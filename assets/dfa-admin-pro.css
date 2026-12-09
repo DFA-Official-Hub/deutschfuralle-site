@@ -164,3 +164,11 @@ tr.is-hidden td{opacity:.65}
   .adm-a .btn{margin:0;flex:1 1 auto;justify-content:center}
   .adm-dlg.adm-wide{width:calc(100vw - 16px);margin:8px}
 }
+/* Owner -> admins -> staff: Team picker, Admins tab, an admin's own registration links */
+.adm-scope-w{margin-left:auto}
+.adm-scope{max-width:220px}
+.adm-mylink{margin:0 0 12px;padding:12px 14px}
+.adm-mylink p{margin:0 0 6px}
+.adm-code{display:inline-block;max-width:100%;overflow-wrap:anywhere;font-size:.85em;padding:4px 8px;border-radius:6px;background:rgba(0,0,0,.05)}
+.adm-move{max-height:46vh;display:flex;flex-direction:column;gap:4px;margin:8px 0}
+.adm-admins td.adm-a .btn{margin:2px}

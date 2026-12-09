@@ -1,5 +1,5 @@
 (function(){
-var sb=DFA.sb,E=DFA.esc,app=document.getElementById('adm-app'),COURSES=[],PUB=null,ROLE='admin',PRO=null;
+var sb=DFA.sb,E=DFA.esc,app=document.getElementById('adm-app'),COURSES=[],PUB=null,ROLE='admin',PRO=null,TEAM=null;/* TEAM: set when a staff login runs its own team (owner -> admins -> staff) */
 /* R5 money gate: admins and staff with record_payments or discounts_refunds see fees, payments and balances. The server leaves those fields out for everyone else. */
 var MONEY=true;
 var ST={filter:'all',q:'',sort:'created_at.desc',page:0,size:25,batch:'',tag:''};
@@ -135,7 +135,12 @@ function planRowsActive(x,n,pays){var paid=Number(x.amount_paid)||0,fee=Number(x
 /** Schedule list for an active student with a custom plan. */
 function schedHtml(x,pays){var st=P.status(x.installment_plan,x.amount_paid,pays),t=today();
  return '<ol class="adm-sched"'+T('sched')+'>'+st.map(function(s){var od=s.status!=='paid'&&s.due<t;return '<li><span class="adm-plan-no">'+E(s.no)+'</span><span class="adm-nw">'+E(pk(s.amount))+'</span><span class="adm-mut adm-nw">due '+E(d(s.due))+'</span><span class="adm-fee '+(s.status==='paid'?'ok':od?'od':'pp')+'">'+E(s.status==='paid'?'Paid'+(s.paid_on?' '+d(s.paid_on):''):s.status==='partial'?pk(s.left)+' open':od?'Overdue':'Due')+'</span></li>'}).join('')+'</ol>'}
-var TABS=[['db','Dashboard','dashboard'],['en','Students','students'],['bt','Batches','batches'],['rm','Reminders','reminders'],['ac','Activity','activity'],['rv','Reviews','reviews'],['us','Accounts','accounts',1],['dq','Data check','data-check',1],['sc','Security','security',1],['st','Settings','settings',1]];
+var ADM_KEYS=['view_students','see_contacts','edit_student_info','add_students','record_payments','open_payment_slips','discounts_refunds','batches','attendance','notes_tags','reminders','documents_emails','export','view_activity'];
+/* owner -> admins -> staff: {id,name,link,form_link} when this staff login is an admin of its own team, else null */
+async function teamMe(){try{var r=await DFA.invoke('admission',{action:'pro_me'});return r&&r.data&&r.data.ok&&r.data.is_team_admin===true&&r.data.branch?Object.assign({is_team_admin:true},r.data.branch):null}catch(e){return null}}
+/* owner, or a team admin (explicit server flag is_team_admin, never the role string): may run the students they can see, within their own scope */
+function isFull(){return ROLE==='admin'||!!(TEAM&&TEAM.is_team_admin===true)}
+var TABS=[['db','Dashboard','dashboard'],['ad','Admins','admins',1],['en','Students','students'],['ld','Leads','leads'],['bt','Batches','batches'],['rm','Reminders','reminders'],['ac','Activity','activity'],['rv','Reviews','reviews'],['us','Accounts','accounts',1],['dq','Data check','data-check',1],['sc','Security','security',1],['st','Settings','settings',1]];
 async function loadCourses(){try{var c=JSON.parse(sessionStorage.getItem('dfa-adm-courses')||'null');if(c&&Date.now()-c.at<10*60e3&&Array.isArray(c.list)&&c.list.length){COURSES=c.list;sb.from('courses').select('*').order('duration_days').then(function(r){if(r.data&&r.data.length){COURSES=sortCourses(r.data);try{sessionStorage.setItem('dfa-adm-courses',JSON.stringify({at:Date.now(),list:COURSES}))}catch(e){}}});return}}catch(e){}
  COURSES=sortCourses((await sb.from('courses').select('*').order('duration_days')).data||[]);try{sessionStorage.setItem('dfa-adm-courses',JSON.stringify({at:Date.now(),list:COURSES}))}catch(e){}}
 function openTab(t){var b=app.querySelector('.adm-tabs [data-t="'+t+'"]');if(b)b.click()}
@@ -144,6 +149,7 @@ var PSIG=null,PWATCH=false,PLAST=0,PBUSY=false;
 function permSig(role,pm){if(role!=='staff')return String(role||'');var o=pm||{};return 'staff|'+Object.keys(o).filter(function(k){return typeof o[k]==='boolean'}).sort().map(function(k){return k+(o[k]?1:0)}).join(',')}
 async function permCheck(force){if(PBUSY||PSIG===null)return;if(!force&&Date.now()-PLAST<20e3)return;PLAST=Date.now();PBUSY=true;
  try{var p=await DFA.profile();if(!p)return;var pm=null;if(p.role==='staff'){var r=await sb.from('staff_permissions').select('*').eq('user_id',p.id).maybeSingle();if(r.error)return;pm=r.data||{disabled:false}}
+  if(TEAM){var t2=await teamMe();if(!t2||t2.id!==TEAM.id){toast('The owner changed your access. Updating this page…');await init()}return}
   if(permSig(p.role,pm)!==PSIG){toast('An admin changed your access. Updating this page…');await init()}}catch(e){}finally{PBUSY=false}}
 function permWatch(){if(PWATCH)return;PWATCH=true;window.addEventListener('focus',function(){permCheck()});document.addEventListener('visibilitychange',function(){if(!document.hidden)permCheck()});setInterval(function(){permCheck(true)},3*60e3)}
 /* R6b: listeners on window/document are registered once per key; a re-init replaces the old one instead of adding another */
@@ -152,25 +158,30 @@ function on1(k,el,type,fn){var R=window.__admL||(window.__admL={});if(R[k])R[k][
 function closeDialogs(){document.querySelectorAll('dialog.adm-dlg').forEach(function(o){if(o.dataset&&o.dataset.saving==='1')return;try{o.close()}catch(e){}o.remove()})}
 async function init(){closeDialogs();var p=await DFA.profile();
  if(!p||(p.role!=='admin'&&p.role!=='staff')){app.innerHTML='<div class="ac-card"><h2>Not available</h2><p>This page is for site staff only. <a href="account.html">Go to your account</a>.</p></div>';return}
- ROLE=p.role;MONEY=true;var PERMS=null;
- if(ROLE==='staff'){var sp=await sb.from('staff_permissions').select('*').eq('user_id',p.id).maybeSingle();PERMS=sp.data||{disabled:false};MONEY=!PERMS.disabled&&!!(PERMS.record_payments||PERMS.discounts_refunds);PSIG=permSig(ROLE,PERMS);permWatch();
+ ROLE=p.role;MONEY=true;var PERMS=null;TEAM=null;
+ /* owner -> admins -> staff: an admin is a staff login that runs its own team; the server gives them every section for their own students only */
+ if(ROLE==='staff'){TEAM=await teamMe();if(TEAM){PERMS={disabled:false};ADM_KEYS.forEach(function(k){PERMS[k]=true});PSIG='team|'+TEAM.id;permWatch()}}
+ if(ROLE==='staff'&&!TEAM){var sp=await sb.from('staff_permissions').select('*').eq('user_id',p.id).maybeSingle();PERMS=sp.data||{disabled:false};MONEY=!PERMS.disabled&&!!(PERMS.record_payments||PERMS.discounts_refunds);PSIG=permSig(ROLE,PERMS);permWatch();
   if(PERMS.disabled){app.innerHTML='<div class="ac-card"><h2>Staff access is off</h2><p>An admin has switched off your staff access. If you think this is a mistake, please ask an admin. <a href="account.html">Go to your account</a>.</p></div>';return}}
  await loadCourses();
- if(window.ADMPRO)PRO=window.ADMPRO({sb:sb,E:E,T:T,lab:lab,dlg:dlg,toast:toast,pk:pk,d:d,today:today,H:H,P:P,role:ROLE,perms:PERMS,me:p.id,courses:function(){return COURSES},copts:copts,mopts:mopts,waDigits:waDigits,
+ if(window.ADMPRO)PRO=window.ADMPRO({sb:sb,E:E,T:T,lab:lab,dlg:dlg,toast:toast,pk:pk,d:d,today:today,H:H,P:P,role:ROLE,perms:PERMS,me:p.id,team:TEAM,courses:function(){return COURSES},copts:copts,mopts:mopts,waDigits:waDigits,
   openStudent:function(q){ST.q=String(q||'');ST.filter='all';ST.page=0;ST.batch='';ST.tag='';if(location.hash==='#students')enr();else openTab('en')},
   openFilter:function(f){ST.filter=f||'all';ST.q='';ST.page=0;if(location.hash==='#students')enr();else openTab('en')}});
- var tabs=TABS.filter(function(t){return !t[3]||ROLE==='admin'}).filter(function(t){return PRO||['en','rv','us','sc','st'].indexOf(t[0])>=0}).filter(function(t){
+ var tabs=TABS.filter(function(t){return !t[3]||ROLE==='admin'||(TEAM&&t[0]==='us')}).filter(function(t){return PRO||['en','rv','us','sc','st'].indexOf(t[0])>=0}).filter(function(t){
   if(ROLE!=='staff')return true;
+  if(TEAM&&t[0]==='rv')return false; /* reviews stay with the owner */
   if(t[0]==='db'||t[0]==='rv'||t[0]==='en')return !!(PERMS&&PERMS.view_students);
   if(t[0]==='bt')return !!(PERMS&&(PERMS.batches||PERMS.attendance));
   if(t[0]==='rm')return !!(PERMS&&PERMS.reminders&&MONEY); /* F2: reminders need money access too */
   if(t[0]==='ac')return !!(PERMS&&PERMS.view_activity);
+  if(t[0]==='ld')return !!(PERMS&&PERMS.view_students); /* website leads of my team */
+  if(t[0]==='us')return !!TEAM; /* an admin's Accounts tab lists only their own team */
   return false;
  });
  if(ROLE==='staff'&&!tabs.length){app.innerHTML='<div class="ac-card"><h2>No access yet</h2><p>An admin has not switched on any sections for you yet. If you think this is a mistake, please ask an admin. <a href="account.html">Go to your account</a>.</p></div>';return}
- app.innerHTML='<div class="adm-top">'+(ROLE==='staff'?'<span class="adm-tag adm-role" title="You can use the sections an admin has switched on for you. Contacts stay hidden until you click them (logged). Accounts, Security and Settings are for admins.">Staff</span>':'')+'<label class="adm-tabsel-w"><span class="sr-only">Section</span><select class="adm-tabsel" aria-label="Section" title="Go to another section of the admin portal.">'+tabs.map(function(t){return '<option value="'+t[0]+'">'+t[1]+'</option>'}).join('')+'</select></label></div><div class="ac-tabs adm-tabs" role="tablist">'+tabs.map(function(t,i){return '<button type="button" role="tab" aria-selected="'+(i===0)+'" data-t="'+t[0]+'"'+T(H.tabs[t[0]]||t[1])+'>'+t[1]+'</button>'}).join('')+'</div><div id="adm-body"></div>';
+ app.innerHTML='<div class="adm-top">'+(TEAM?'<span class="adm-tag adm-role" title="You run your own team: you see only your own students, and you add your own teachers and staff under Accounts.">Admin'+(TEAM.name?' · '+E(TEAM.name):'')+'</span>':'')+(ROLE==='admin'&&PRO&&PRO.scopeSel?PRO.scopeSel():'')+(ROLE==='staff'&&!TEAM?'<span class="adm-tag adm-role" title="You can use the sections an admin has switched on for you. Contacts stay hidden until you click them (logged). Accounts, Security and Settings are for admins.">Staff</span>':'')+'<label class="adm-tabsel-w"><span class="sr-only">Section</span><select class="adm-tabsel" aria-label="Section" title="Go to another section of the admin portal.">'+tabs.map(function(t){return '<option value="'+t[0]+'">'+t[1]+'</option>'}).join('')+'</select></label></div><div class="ac-tabs adm-tabs" role="tablist">'+tabs.map(function(t,i){return '<button type="button" role="tab" aria-selected="'+(i===0)+'" data-t="'+t[0]+'"'+T(H.tabs[t[0]]||t[1])+'>'+t[1]+'</button>'}).join('')+'</div><div id="adm-body"></div>';
  var RUN={en:function(){enr()},st:settings,sc:security};if(!PRO){RUN.rv=reviews;RUN.us=users}else Object.keys(PRO.tabs).forEach(function(k){RUN[k]=PRO.tabs[k]});
- var NAME={};tabs.forEach(function(t){NAME[t[0]]=t[2]});var sel=app.querySelector('.adm-tabsel');
+ var NAME={};tabs.forEach(function(t){NAME[t[0]]=t[2]});var sel=app.querySelector('.adm-tabsel');if(ROLE==='admin'&&PRO&&PRO.wireScope)PRO.wireScope(app,function(){var c=app.querySelector('.adm-tabs [aria-selected="true"]');if(c)RUN[c.dataset.t]()});
  app.querySelectorAll('.adm-tabs [data-t]').forEach(function(b){b.onclick=function(){app.querySelectorAll('.adm-tabs [data-t]').forEach(function(x){x.setAttribute('aria-selected',x===b)});sel.value=b.dataset.t;try{var tb2=b.parentNode,l=b.offsetLeft-tb2.offsetLeft;if(l<tb2.scrollLeft||l+b.offsetWidth>tb2.scrollLeft+tb2.clientWidth)tb2.scrollLeft=l-24}catch(e){}RUN[b.dataset.t]();try{history.replaceState(null,'','#'+NAME[b.dataset.t])}catch(e){}}});
  sel.onchange=function(){openTab(sel.value)};
  var tb=app.querySelector('.adm-tabs');function tf(){var r=tb.scrollLeft+tb.clientWidth<tb.scrollWidth-2;tb.classList.toggle('fade-r',r);tb.classList.toggle('fade-l',tb.scrollLeft>2)}tb.addEventListener('scroll',tf,{passive:true});on1('resize',window,'resize',tf);tf();
@@ -261,7 +272,7 @@ var ENRSEQ=0;
 /* QA2: one card = one function, so a single card can be redrawn in place (refreshOne) after tags, batch, certificate or TEST changes. */
 function cardHtml(x,PAYS){var pend=x.status==='pending';
   /* R6b: course and start date on a pending card are part of activation (admin-only): staff see the course as text, no date picker */
-  var PA=pend&&ROLE==='admin';
+  var PA=pend&&isFull();
   var crs=pend&&!PA?'<span class="adm-nw">'+E((COURSES.find(function(c){return c.code===x.course_code})||{}).name||x.course_label||'–')+'</span>':pend?'<select data-c'+T('coursePend')+' aria-label="Course">'+copts(x.course_code)+'</select>'+(x.course_label&&!x.course_code?'<span class="adm-mut adm-blk">Form: '+E(x.course_label)+'</span>':''):'<span class="adm-nw">'+E((COURSES.find(function(c){return c.code===x.course_code})||{}).name||x.course_label||'–')+'</span>';
   var L=[];if(hasDocs(x)&&!pend){L.push('<a class="adm-pill" target="_blank" rel="noopener" href="doc.html?id='+x.id+'&type=admission"'+T('formPill')+'>Admission form</a>');if(MONEY)L.push(DFA.receiptPills(x.id,PAYS[x.id],'adm-pill',x.invoice_no,x.installment_plan&&x.installment_plan.length))}
   if(x.receipt_url&&/^https:\/\/drive\.google\.com\/(open\?id=|file\/d\/|uc\?(export=\w+&)?id=)[\w-]{15,}/.test(x.receipt_url))L.push('<a class="adm-pill" href="'+E(x.receipt_url)+'" target="_blank" rel="noopener"'+T('proof')+'>Payment proof</a>');
@@ -291,7 +302,7 @@ function cardHtml(x,PAYS){var pend=x.status==='pending';
   var foot=x.status==='active'?'<footer class="adm-cf">'+bt('rev','Revoke','revoke','outline danger')+'</footer>':'';
   return '<article class="adm-card" data-id="'+x.id+'" data-stid="'+E(x.student_id||'')+'" data-seq="'+ENRSEQ+'" data-q=""'+E([x.full_name,x.email,x.phone,x.student_id,x.batch_code,x.invoice_no,x.certificate_no].join(' ').toLowerCase())+'">'+head+'<div class="adm-secs">'+
    sec('Student','secStudent',who,bt('info','Edit student details','info','outline'))+
-   ((!MONEY&&!pend)||(pend&&ROLE!=='admin')?'':sec(pend?'Payment':'Fees and payments',pend?'plan':'fee',feeBody,feeBtns,'adm-sec-fee'))+
+   ((!MONEY&&!pend)||(pend&&!isFull())?'':sec(pend?'Payment':'Fees and payments',pend?'plan':'fee',feeBody,feeBtns,'adm-sec-fee'))+
    (pend&&!L.length&&!x.docs_error&&!((x.jobs||[]).some(function(j){return j&&j.last_error}))?'':sec('Documents','docs',docBody,docBtns))+
    (pend?'':sec('Certificate','cert',row('Number',cert,'cert'),certBtns))+'</div>'+foot+'</article>'}
 function wireCards(B,rows,PAYS,filter){B.querySelectorAll('[data-plan]').forEach(function(p){var card=p.closest('.adm-card'),dd=p.closest('dd'),pw=dd.querySelector('[data-pw]'),cs=card.querySelector('[data-c]'),ss=card.querySelector('[data-s]'),ed=null;
