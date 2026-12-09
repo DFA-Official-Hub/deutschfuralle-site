@@ -6,7 +6,7 @@ const adm = read('assets/dfa-admin.js'), pro = read('assets/dfa-admin-pro.js'), 
 const seg = (s, a, b) => s.slice(s.indexOf(a), s.indexOf(b, s.indexOf(a) + 1));
 
 // 1. cache-bust
-assert.ok(html.includes('dfa-admin.js?v=64') && html.includes('dfa-admin-pro.js?v=21') && html.includes('dfa-admin-pro.css?v=10'), 'pins bumped');
+assert.ok(html.includes('dfa-admin.js?v=65') && html.includes('dfa-admin-pro.js?v=22') && html.includes('dfa-admin-pro.css?v=10'), 'pins bumped');
 // 2. Admins tab exists, owner only (4th field = admin only), and is wired to adminsTab
 assert.match(adm, /\['ad','Admins','admins',1\]/);
 assert.match(pro, /ad:adminsTab,ld:leadsTab\}/);

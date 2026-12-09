@@ -13,7 +13,7 @@ function money(){return can('record_payments')||can('discounts_refunds')}
 function inv(action,body){var o=Object.assign({action:action},body||{});if(ADMIN&&SCOPE&&o.scope_branch===undefined)o.scope_branch=SCOPE;return DFA.invoke('admission',o)}
 /* owner -> admins -> staff. TEAMADMIN: this staff login runs its own team (the server limits everything to it).
    SCOPE: the owner's "Team" picker (one team's students, or all); lists read directly by the owner use SE(). */
-var TEAMADMIN=!!A.team,SCOPE=0;try{SCOPE=ADMIN?(+sessionStorage.getItem('dfa-adm-scope')||0):0}catch(e){SCOPE=0}
+var TEAMADMIN=!!(A.team&&A.team.is_team_admin===true),SCOPE=0;try{SCOPE=ADMIN?(+sessionStorage.getItem('dfa-adm-scope')||0):0}catch(e){SCOPE=0}
 function SE(cols,opt){/* ADMIN (owner) reads only */var q=sb.from('enrollments').select(cols,opt);return SCOPE?q.eq('branch_id',SCOPE):q}
 function err(r,fb){return (r&&r.data&&r.data.error)||(r&&r.error&&(r.error.message||String(r.error)))||fb}
 function body(){return document.getElementById('adm-body')}
@@ -275,7 +275,8 @@ async function decorate(B,rows,PAYS,refresh){if(!rows.length)return;var ids=rows
   // header badges
   var tg=card.querySelector('.adm-tags');if(tg){var hb='';if(mt.is_test)hb+='<span class="adm-st st-test"'+T('markTest')+'>TEST</span>';var at=ATT[x.id];if(at&&at.pct!=null)hb+='<span class="adm-fee '+(at.pct>=75?'ok':at.pct>=50?'pp':'od')+'"'+T('att')+'>Attendance '+at.pct+'%</span>';if(mt.reminders_paused)hb+='<span class="adm-tag"'+T('pauseRem')+'>Reminders paused</span>';tg.insertAdjacentHTML('beforeend',hb)}
   // staff: hide admin-only buttons (the server refuses them anyway)
-  if(!ADMIN){var hide=[('[data-a=pay]'),('[data-a=plan]'),('[data-a=fix]'),('[data-a=regen]'),('[data-a=cert]'),('[data-a=hold]'),('[data-a=crev]'),('[data-a=rev]')];
+  /* a team admin (explicit server flag) keeps Payment received, plan, payment correction and the certificate actions for their own team; only rebuilding documents stays owner-only */
+  if(!ADMIN){var hide=TEAMADMIN?[('[data-a=regen]'),('[data-a=rev]')]:[('[data-a=pay]'),('[data-a=plan]'),('[data-a=fix]'),('[data-a=regen]'),('[data-a=cert]'),('[data-a=hold]'),('[data-a=crev]'),('[data-a=rev]')];
     if(!can('edit_student_info'))hide.push('[data-a=info]','a.adm-pill[href^="doc.html"]','[data-doc]');
     if(!can('documents_emails'))hide.push('[data-a=resend]','[data-a=docs]','[data-p=resend]');
     if(!can('notes_tags'))hide.push('[data-p=note]','[data-p=tag]','[data-a=note]');
@@ -304,16 +305,17 @@ async function decorate(B,rows,PAYS,refresh){if(!rows.length)return;var ids=rows
   var fs=card.querySelector('.adm-sec-fee');if(fs&&!pend){var aj=card._adjs;var ah=aj.length?'<ol class="adm-sched adm-hist">'+aj.map(function(a){return '<li'+(a.voided_at?' class="adm-void"':'')+'><span class="adm-nw">'+E(d(a.adj_date))+'</span><b class="adm-nw">'+(a.kind==='refund'?'− ':'')+E(pk(a.amount))+'</b><span class="adm-tag">'+ADJ[a.kind]+'</span><span class="adm-mut adm-nw">'+E(a.receipt_no||'')+'</span><span class="adm-mut">'+E(a.reason)+' · approved by '+E(a.approved_by)+'</span>'+(a.voided_at?'<span class="adm-fee od"'+T('Void: '+(a.void_reason||''))+'>Void</span>':'<button type="button" class="adm-lnk" data-p="adj-print" data-adj="'+a.id+'" title="Open a printable receipt for this '+a.kind+'.">Receipt</button>'+(ADMIN?'<button type="button" class="adm-lnk" data-p="adj-void" data-adj="'+a.id+'" title="Cancel this '+a.kind+' (entered by mistake). It stays in the list marked Void'+(a.kind==='refund'?'':' and the total fee goes back up')+'.">Void</button>':''))+'</li>'}).join('')+'</ol>':'';
    var refunded=aj.filter(function(a){return a.kind==='refund'&&!a.voided_at}).reduce(function(s,a){return s+a.amount},0);
    if(ah){var dl=fs.querySelector('.adm-dl');var rowh='<div class="adm-r"><dt>'+lab('adj','Adjustments')+'</dt><dd>'+(refunded?'<span class="adm-blk">Refunded '+E(pk(refunded))+' · net received <b>'+E(pk((x.amount_paid||0)-refunded))+'</b></span>':'')+ah+'</dd></div>';if(dl)dl.insertAdjacentHTML('beforeend',rowh);else fs.insertAdjacentHTML('beforeend','<dl class="adm-dl">'+rowh+'</dl>')}
-   if(ADMIN&&x.invoice_no){var ba=fs.querySelector('.adm-acts');var bh='<button type="button" class="btn outline sm" data-p="adjust"'+T('adjBtn')+'>Discount / refund</button>';if(ba)ba.insertAdjacentHTML('beforeend',bh);else fs.insertAdjacentHTML('beforeend','<div class="adm-acts">'+bh+'</div>')}}
+   if((ADMIN||TEAMADMIN)&&x.invoice_no){var ba=fs.querySelector('.adm-acts');var bh='<button type="button" class="btn outline sm" data-p="adjust"'+T('adjBtn')+'>Discount / refund</button>';if(ba)ba.insertAdjacentHTML('beforeend',bh);else fs.insertAdjacentHTML('beforeend','<div class="adm-acts">'+bh+'</div>')}}
   // More menu: destructive actions move here (typed confirm), plus history, reminders pause and TEST
   card.querySelectorAll('.adm-cf [data-a=rev],.adm-acts [data-a=rev],[data-a=crev][data-u="0"]').forEach(function(b){b.remove()});
   /* R6: only what this person can actually use: history needs the Activity log permission, pause/resume needs reminders + money */
   var items=[];if(ADMIN||can('view_activity'))items.push(['history','Activity history','hist2']);
   if(act&&x.balance_due>0&&(ADMIN||(can('reminders')&&money())))items.push(mt.reminders_paused?['resume','Resume fee reminders','resumeRem']:['pause','Pause fee reminders','pauseRem']);
-  if(ADMIN){items.push(mt.is_test?['untest','Remove TEST mark','unmarkTest']:['test','Mark as TEST record','markTest']);
+  if(ADMIN||TEAMADMIN){if(ADMIN)items.push(mt.is_test?['untest','Remove TEST mark','unmarkTest']:['test','Mark as TEST record','markTest']);
    if(x.certificate_no&&!x.certificate_revoked_at)items.push(['crev','Revoke certificate…','crevM','danger']);
    if(act)items.push(['revoke','Revoke access…','revokeM','danger']);if(x.status==='revoked')items.push(['restore','Restore access…','restoreM']);
-   if(pend)items.push(['remove','Remove registration…','removeM','danger']);if(mt.is_test)items.push(['deltest','Delete TEST record…','delTest','danger'])}
+   /* permanent delete (a pending registration, a TEST record) is the owner's alone */
+   if(ADMIN){if(pend)items.push(['remove','Remove registration…','removeM','danger']);if(mt.is_test)items.push(['deltest','Delete TEST record…','delTest','danger'])}}
   var foot=card.querySelector('.adm-cf');if(!items.length){if(foot)foot.remove();return} /* R6: no empty More menu */
   if(!foot){foot=document.createElement('footer');foot.className='adm-cf';card.appendChild(foot)}foot.innerHTML='';
   foot.insertAdjacentHTML('beforeend','<details class="adm-more"><summary class="btn outline sm"'+T('more')+'>More actions ▾</summary><div class="adm-menu" role="menu">'+items.map(function(i){return '<button type="button" role="menuitem" class="adm-mi'+(i[3]?' danger':'')+'" data-p="'+i[0]+'"'+T(i[2])+'>'+i[1]+'</button>'}).join('')+'</div></details>')});

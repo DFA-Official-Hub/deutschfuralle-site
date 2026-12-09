@@ -163,6 +163,9 @@ begin
   elsif mode = 'lead' then
     -- website registration leads: the team comes from the link code, resolved here on the server (unknown/missing/off = Unassigned)
     if tg_op = 'INSERT' and new.branch_id is null then new.branch_id := public.branch_for_code(new.branch_code); end if;
+    -- "the owner gave this lead to a team" is set only by the owner's pro_lead_assign (no header): never on insert, never by a team's call
+    if tg_op = 'INSERT' then new.assigned_at := null; new.assigned_by := null;
+    elsif h is not null then new.assigned_at := old.assigned_at; new.assigned_by := old.assigned_by; end if;
   elsif mode = 'self' then
     if new.branch_id is null then
       mine := private.my_branches();
@@ -515,6 +518,9 @@ do $$ begin
       alter table public.registration_leads alter column branch_id drop default;
     end if;
     alter table public.registration_leads add column if not exists enrollment_id bigint references public.enrollments(id) on delete set null;
+    -- set only when the owner explicitly gave the lead to a team (pro_lead_assign); the only thing that lets a Google Form registration without a code inherit a team
+    alter table public.registration_leads add column if not exists assigned_at timestamptz;
+    alter table public.registration_leads add column if not exists assigned_by uuid;
     create index if not exists registration_leads_branch_idx on public.registration_leads (branch_id, created_at desc);
     drop trigger if exists a_branch_fill on public.registration_leads;
     create trigger a_branch_fill before insert or update on public.registration_leads for each row execute function private.branch_fill('lead');
@@ -524,8 +530,9 @@ do $$ begin
   end if;
 end $$;
 
--- Google Form registrations without a (working) code: inherit the team of a recent website lead with the same email or
--- phone (the same person who came through an admin's website link), else Unassigned. Service role only.
+-- Google Form registrations: a working code picks the team; otherwise Unassigned. The ONE exception: the same person (email or phone)
+-- has a website lead that the OWNER explicitly gave to a team (registration_leads.assigned_at). A website lead that merely came in
+-- through some admin's link never routes a later registration. Service role only.
 create or replace function public.branch_for_intake(p_code text, p_email text, p_phone text) returns bigint
 language plpgsql stable security definer set search_path to '' as $$
 declare b bigint; un bigint := private.unassigned_branch(); dig text := right(regexp_replace(coalesce(p_phone, ''), '\D', '', 'g'), 10);
@@ -534,10 +541,10 @@ begin
   if b is distinct from un then return b; end if;
   if to_regclass('public.registration_leads') is null then return un; end if;
   select l.branch_id into b from public.registration_leads l join public.branches br on br.id = l.branch_id
-   where br.kind in ('owner', 'admin') and not br.disabled and l.created_at > now() - interval '60 days' and not l.is_test
+   where l.assigned_at is not null and br.kind in ('owner', 'admin') and not br.disabled and l.created_at > now() - interval '60 days' and not l.is_test
      and ((p_email ~ '@' and lower(l.email) = lower(btrim(p_email)))
           or (length(dig) = 10 and right(regexp_replace(l.phone, '\D', '', 'g'), 10) = dig))
-   order by l.created_at desc limit 1;
+   order by l.assigned_at desc limit 1;
   return coalesce(b, un);
 end $$;
 revoke all on function public.branch_for_intake(text, text, text) from public, anon, authenticated;

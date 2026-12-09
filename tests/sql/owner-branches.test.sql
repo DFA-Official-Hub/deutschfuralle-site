@@ -272,18 +272,36 @@ insert into public.registration_leads (name, phone, branch_code, branch_id) valu
 reset role;
 select pg_temp.check((select branch_id from public.registration_leads where name = 'TEST lead A') = 9001, 'a website lead with admin A''s code belongs to A');
 select pg_temp.check((select bool_and(branch_id = private.unassigned_branch()) from public.registration_leads where name in ('TEST lead bad', 'TEST lead none', 'TEST lead forced')), 'unknown or missing code: the lead goes to Unassigned');
-select pg_temp.check(public.branch_for_intake(null, 'LeadA@test.local', null) = 9001, 'a Google Form registration without a code inherits the team of the website lead with the same email');
-select pg_temp.check(public.branch_for_intake('', null, '0300 1112233') = 9001, '... or the same phone number');
+select pg_temp.check((select assigned_at is null and assigned_by is null from public.registration_leads where name = 'TEST lead A'), 'a website lead that came in through admin A''s link is NOT "assigned by the owner"');
+select pg_temp.check(public.branch_for_intake(null, 'LeadA@test.local', null) = private.unassigned_branch(), 'a Google Form registration with no code does NOT inherit a team from a website lead with the same email');
+select pg_temp.check(public.branch_for_intake('', null, '0300 1112233') = private.unassigned_branch(), '... nor from the same phone number');
+select pg_temp.check(public.branch_for_intake('zzzzzzzzzzzzzzzz', 'leada@test.local', '0300 1112233') = private.unassigned_branch(), '... nor with an unknown code');
 select pg_temp.check(public.branch_for_intake((select code from public.branches where id = 9002), 'leada@test.local', null) = 9002, 'a working code on the form wins');
 select pg_temp.check(public.branch_for_intake(null, 'nobody@test.local', '+923009999999') = private.unassigned_branch(), 'no code and no matching lead: Unassigned');
-select pg_temp.check(not has_function_privilege('authenticated', 'public.branch_for_intake(text,text,text)', 'execute') and not has_function_privilege('anon', 'public.branch_for_intake(text,text,text)', 'execute'), 'intake routing is service-role only');
+select pg_temp.check(not has_function_privilege('authenticated', 'public.branch_for_intake(text,text,text)', 'execute') and not has_function_privilege('anon', 'public.branch_for_intake(text,text,text)', 'execute'), 'intake routing is not callable from the browser');
 select pg_temp.as_user(''); set role service_role; select pg_temp.hdr('9002');
 select pg_temp.check(pg_temp.fails($q$update public.registration_leads set enrollment_id = null where name = 'TEST lead A'$q$), 'function as admin B: touching admin A''s lead is refused');
 select pg_temp.hdr('9001');
 select pg_temp.check(not pg_temp.fails($q$update public.registration_leads set enrollment_id = null where name = 'TEST lead A'$q$), 'function as admin A: their own lead can be updated');
+update public.registration_leads set assigned_at = now(), assigned_by = '00000000-0000-0000-0000-0000000f0002' where name = 'TEST lead A';
 select pg_temp.hdr(null); reset role;
+select pg_temp.check((select assigned_at is null and assigned_by is null from public.registration_leads where name = 'TEST lead A'), 'a team''s own call cannot mark its lead as "assigned by the owner"');
+select pg_temp.check(public.branch_for_intake(null, 'leada@test.local', null) = private.unassigned_branch(), '... so it still routes nothing');
+select pg_temp.as_user(''); set role service_role; select pg_temp.hdr(null);
+insert into public.registration_leads (name, phone, email, branch_code, assigned_at, assigned_by) values ('TEST lead insert-forged', '+923001112277', 'forged@test.local', (select code from public.branches where id = 9001), now(), '00000000-0000-0000-0000-0000000f0002');
+reset role;
+select pg_temp.check((select assigned_at is null and assigned_by is null from public.registration_leads where name = 'TEST lead insert-forged'), 'the marker cannot be set on insert');
+select pg_temp.check(public.branch_for_intake(null, 'forged@test.local', null) = private.unassigned_branch(), '... so an inserted lead routes nothing');
+-- the owner explicitly gives the lead to a team (pro_lead_assign, no header): only then does the same person inherit it
+update public.registration_leads set branch_id = 9001, assigned_at = now(), assigned_by = '00000000-0000-0000-0000-0000000f0001' where name = 'TEST lead A';
+reset role;
+select pg_temp.check(public.branch_for_intake(null, 'LeadA@test.local', null) = 9001, 'a lead the OWNER assigned to a team: a registration with the same email and no code inherits it');
+select pg_temp.check(public.branch_for_intake('', null, '0300 1112233') = 9001, '... or the same phone number');
+select pg_temp.check(public.branch_for_intake('zzzzzzzzzzzzzzzz', 'leada@test.local', null) = 9001, '... or an unknown code');
+select pg_temp.check(public.branch_for_intake(null, 'leadb@test.local', '+923001119999') = private.unassigned_branch(), 'someone else still goes to Unassigned');
+select pg_temp.check(public.branch_for_intake((select code from public.branches where id = 9002), 'leada@test.local', null) = 9002, 'a working code still wins over an assignment');
 update public.branches set disabled = true where id = 9001;
-select pg_temp.check(public.branch_for_intake(null, 'leada@test.local', null) = private.unassigned_branch(), 'a switched-off admin''s lead does not route Google Form registrations');
+select pg_temp.check(public.branch_for_intake(null, 'leada@test.local', null) = private.unassigned_branch(), 'a switched-off admin''s assigned lead does not route Google Form registrations');
 update public.branches set disabled = false where id = 9001;
 
 -- 6) switching an admin off cuts them and their team off -------------------------------------------------------------------

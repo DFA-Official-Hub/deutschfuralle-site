@@ -98,5 +98,5 @@ assert.ok(html.includes('data-jerr="x"') && html.includes('x'.repeat(180)) && !h
 assert.equal(jobErrHtml([], 'anything'), '');
 assert.equal(jobErrHtml([{ kind: 'a', last_error: '' }], ''), '');
 
-assert.ok(HTML.includes('dfa-admin-pro.js?v=21') && HTML.includes('dfa-admin.js?v=64') && HTML.includes('dfa-admin-pro.css?v=10'), 'cache-bust bumped');
+assert.ok(HTML.includes('dfa-admin-pro.js?v=22') && HTML.includes('dfa-admin.js?v=65') && HTML.includes('dfa-admin-pro.css?v=10'), 'cache-bust bumped');
 console.log('staff-qa-r8-ui.test.mjs: OK');

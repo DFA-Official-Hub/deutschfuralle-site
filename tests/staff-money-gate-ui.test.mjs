@@ -14,9 +14,9 @@ assert.match(PRO, /money\(\)\|\|\(k!=='payments'&&k!=='adjustments'\)/, 'export:
 assert.match(PRO, /\['Total fee','Paid','Balance','Next due','Amount','Fee before','Fee after'\]\.forEach/, 'export: money columns removed without money');
 assert.match(PRO, /money\(\)\?sb\.from\('fee_adjustments'\)/, 'cards do not read fee_adjustments without money');
 assert.match(ADM, /MONEY=!PERMS\.disabled&&!!\(PERMS\.record_payments\|\|PERMS\.discounts_refunds\)/, 'card renderer uses the same rule');
-assert.match(ADM, /\(!MONEY&&!pend\)\|\|\(pend&&ROLE!=='admin'\)\?'':sec\(/, 'no "Fees and payments" section without money (F5: and no invoice number either)');
+assert.match(ADM, /\(!MONEY&&!pend\)\|\|\(pend&&!isFull\(\)\)\?'':sec\(/, 'no "Fees and payments" section without money (F5: and no invoice number either)');
 assert.match(ADM, /if\(MONEY\)L\.push\(DFA\.receiptPills/, 'no receipt pills without money');
-assert.ok(HTML.includes('dfa-admin-pro.js?v=21') && HTML.includes('dfa-admin.js?v=64'), 'cache-bust bumped');
+assert.ok(HTML.includes('dfa-admin-pro.js?v=22') && HTML.includes('dfa-admin.js?v=65'), 'cache-bust bumped');
 assert.match(MIG, /staff_can\('discounts_refunds'\)\) or \(select private\.staff_can\('record_payments'\)\)/);
 assert.doesNotMatch(MIG.split('create policy')[1], /view_students/, 'view_students alone no longer reads fee_adjustments');
 console.log('staff-money-gate-ui.test.mjs: OK');

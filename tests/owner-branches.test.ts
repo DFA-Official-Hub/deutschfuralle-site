@@ -1,7 +1,7 @@
 // deno test tests/owner-branches.test.ts — owner -> admins -> staff (migration 20261207090000_owner_admin_branches.sql, branch.ts).
 // The database side (RLS, header guard, triggers, reassign) is tested in tests/sql/owner-branches.test.sql.
 import { assert, assertEquals, assertFalse, assertMatch } from "jsr:@std/assert@1";
-import { scopeDb, scopeHeader, resolveScope, teamGuard, actorNames, cleanCode, regLink, formLink, adminInviteMail, branchNameOk, OWNER_ONLY_ACTIONS, TEAM_ACTIONS, SCOPED_TABLES, OWNER_SCOPE, type Scope } from "../supabase/functions/admission/branch.ts";
+import { branchMe, scopeDb, scopeHeader, resolveScope, teamGuard, actorNames, cleanCode, regLink, formLink, adminInviteMail, branchNameOk, OWNER_ONLY_ACTIONS, TEAM_ACTIONS, SCOPED_TABLES, OWNER_SCOPE, type Scope } from "../supabase/functions/admission/branch.ts";
 import { handlePro, setInviteMailer } from "../supabase/functions/admission/pro.ts";
 import { allowed, emptyPerms } from "../supabase/functions/admission/prologic.ts";
 
@@ -209,7 +209,7 @@ Deno.test("pro_me is open to any enabled portal login; a switched-off one is ref
   assertFalse(allowed("staff", "pro_me", { ...emptyPerms(), disabled: true }));
 });
 
-Deno.test("intake routing: the form's referral code (or the person's own website lead) picks the team through branch_for_intake; anything else is Unassigned; nothing about the admin is returned", () => {
+Deno.test("intake routing: the form's referral code picks the team through branch_for_intake; anything else is Unassigned (see the owner-assigned exception below); nothing about the admin is returned", () => {
   const ix = src("supabase/functions/admission/index.ts");
   const intake = ix.slice(ix.indexOf('if (body.action === "intake")'), ix.indexOf('if (body.action === "verify")'));
   assertMatch(intake, /const bc = cleanCode\(body\.branch_code\);/);
@@ -310,4 +310,82 @@ Deno.test("staff invite by an admin: a pending invite elsewhere gets the same ne
   const dbo = fakeDb(() => ({ data: null, error: null }), { auth, rpc: () => ({ data: true, error: null }) });
   const ro = await handlePro(dbo, { action: "pro_staff_invite", full_name: "TEST X", email: "pending@example.com" }, { id: "own" }, "admin", ctxFor(OWNER_SCOPE));
   assertMatch((await ro!.json()).error, /already has an invite/, "owner keeps the helpful message");
+});
+
+// ---- team admins run their own students (Part A) and website leads never route by email/phone on their own (Part B) ----
+Deno.test("pro_me: an explicit is_team_admin flag (true only for a staff login that owns a team row); the owner and ordinary staff get false", async () => {
+  const db = fakeDb((c) => c.table === "branches" ? { data: { id: 11, name: "Lahore team", code: "abc1234567", kind: "owner" }, error: null } : { data: null, error: null });
+  const own = await (await branchMe(db, OWNER_SCOPE, "https://x.test", json)).json();
+  const adm = await (await branchMe(db, A, "https://x.test", json)).json();
+  const stf = await (await branchMe(db, { owner: false, branches: [11], branch: 11, adminOf: null, name: "Lahore team" } as Scope, "https://x.test", json)).json();
+  assertEquals([own.is_team_admin, adm.is_team_admin, stf.is_team_admin], [false, true, false]);
+  assertEquals(adm.branch.kind, "admin");
+});
+
+Deno.test("a team admin revokes (and restores) only inside their own team, with the activity log; ordinary staff cannot; permanent delete stays owner-only", async () => {
+  const rows: Record<number, number> = { 5: 11, 6: 12 };   // enrollment id -> branch
+  const mk = () => {
+    const f = fakeDb((c) => {
+      if (c.table === "enrollments" && c.op === "select") {
+        const idv = c.chain.find(([n]) => n === "eq" )?.[1]?.[1] as number, inn = c.chain.find(([n, a]) => n === "in" && a[0] === "branch_id")?.[1]?.[1] as number[] | undefined;
+        const br = rows[idv]; return br && (!inn || inn.includes(br)) ? { data: { id: idv, full_name: "TEST Stu", email: "t@e.x", student_id: "S1", status: "active" }, error: null } : { data: null, error: null };
+      }
+      if (c.table === "enrollments" && c.op === "update") return { data: { id: 5, end_date: "2027-01-01" }, error: null };
+      return { data: null, error: null };
+    });
+    return f;
+  };
+  // team admin = role "admin" on the server, limited by the scoped client
+  const f1 = mk(), db1 = scopeDb(f1, [11]) as any;
+  const ok = await handlePro(db1, { action: "pro_revoke", id: 5, reason: "TEST reason", confirm: "REVOKE" }, { id: "adm" }, "admin", ctxFor(A));
+  assertEquals(ok.status, 200);
+  assert(f1.calls.some((c) => c.table === "enrollments" && c.op === "update" && c.args[0] && (c.args[0] as any).status === "revoked"), "revoked");
+  assert(f1.calls.some((c) => c.table === "admin_activity" && c.op === "insert" && (c.args[0] as any).action === "revoked" && (c.args[0] as any).actor === "adm"), "audited with the actor");
+  assert(f1.calls.filter((c) => c.table === "enrollments").every((c) => chainHas(c, "in", ["branch_id", [11]])), "every student query carries the team filter");
+  const other = await handlePro(db1, { action: "pro_revoke", id: 6, reason: "TEST reason", confirm: "REVOKE" }, { id: "adm" }, "admin", ctxFor(A));
+  assertEquals(other.status, 404);   // another team's student is "not found"
+  // ordinary staff, even with every flag, cannot revoke
+  const f2 = mk();
+  const st = await handlePro(f2, { action: "pro_revoke", id: 5, reason: "TEST reason", confirm: "REVOKE" }, { id: "stf" }, "staff", { ...ctxFor(A), perms: { ...emptyPerms(), record_payments: true, discounts_refunds: true, view_students: true } });
+  assertEquals(st.status, 403);
+  assertFalse(f2.calls.some((c) => c.op === "update"));
+  // permanent delete: owner only, also for a team admin
+  for (const act of ["pro_remove", "pro_delete_test"]) assert(OWNER_ONLY_ACTIONS.has(act), act);
+  const rm = await handlePro(fakeDb(() => ({ data: null, error: null })), { action: "pro_remove", id: 5, reason: "TEST", confirm: "DELETE" }, { id: "adm" }, "admin", ctxFor(A));
+  assertEquals(rm.status, 403);
+});
+
+Deno.test("UI: team-admin gates read the explicit is_team_admin flag (teamMe -> A.team), never the role string; owner-only items stay owner-only", () => {
+  const ad = src("assets/dfa-admin.js"), pro = src("assets/dfa-admin-pro.js");
+  assertMatch(ad, /r\.data&&r\.data\.ok&&r\.data\.is_team_admin===true&&r\.data\.branch/);
+  assertMatch(ad, /Object\.assign\(\{is_team_admin:true\},r\.data\.branch\)/);
+  assertMatch(ad, /function isFull\(\)\{return ROLE==='admin'\|\|!!\(TEAM&&TEAM\.is_team_admin===true\)\}/);
+  assertMatch(ad, /var PA=pend&&isFull\(\);/); assertMatch(ad, /\(pend&&!isFull\(\)\)\?''/);
+  assertMatch(pro, /TEAMADMIN=!!\(A\.team&&A\.team\.is_team_admin===true\)/);
+  // the money / certificate / revoke controls are not hidden for a team admin; rebuilding documents stays hidden
+  assertMatch(pro, /var hide=TEAMADMIN\?\[\('\[data-a=regen\]'\),\('\[data-a=rev\]'\)\]:\[/);
+  assertMatch(pro, /\(ADMIN\|\|TEAMADMIN\)&&x\.invoice_no/);
+  const mi = pro.indexOf("if(ADMIN||TEAMADMIN){if(ADMIN)items.push(mt.is_test"), more = pro.slice(mi, mi + 1100);
+  assert(mi > 0, "More menu: revoke/restore/certificate revoke for owner and team admin");
+  assertMatch(more, /items\.push\(\['crev'/); assertMatch(more, /items\.push\(\['revoke'/); assertMatch(more, /items\.push\(\['restore'/);
+  // owner only: mark TEST, remove a pending registration, delete TEST
+  assertMatch(more, /\/\* permanent delete[^*]*\*\/\s*if\(ADMIN\)\{if\(pend\)items\.push\(\['remove'[^\n]*\['deltest'/);
+  // no gate on the role string for these
+  assertFalse(/TEAMADMIN=[^;]*role/.test(pro));
+});
+
+Deno.test("intake: no code or an unknown code is Unassigned; only a lead the OWNER assigned (assigned_at, set by pro_lead_assign) lets the same person inherit a team", () => {
+  const mig = src("supabase/migrations/20261207090000_owner_admin_branches.sql");
+  const fn = mig.slice(mig.indexOf("create or replace function public.branch_for_intake"), mig.indexOf("revoke all on function public.branch_for_intake"));
+  assertMatch(fn, /l\.assigned_at is not null/);
+  assertMatch(fn, /return coalesce\(b, un\)/);
+  assertMatch(mig, /add column if not exists assigned_at timestamptz/);
+  assertMatch(mig, /if tg_op = 'INSERT' then new\.assigned_at := null; new\.assigned_by := null;/);
+  assertMatch(mig, /elsif h is not null then new\.assigned_at := old\.assigned_at/);
+  const br = src("supabase/functions/admission/branch.ts");
+  const la = br.slice(br.indexOf('a === "pro_lead_assign"'));
+  assertMatch(la, /update\(\{ branch_id: to, assigned_at: new Date\(\)\.toISOString\(\), assigned_by: uid \}\)/);
+  assert(OWNER_ONLY_ACTIONS.has("pro_lead_assign"));
+  // leads function: the website lead itself never carries the marker
+  assertFalse(/assigned_at/.test(src("supabase/functions/leads/index.ts")));
 });

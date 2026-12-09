@@ -161,18 +161,19 @@ export async function listLeads(db: any, scope: Scope, perms: StaffPerms | null 
 }
 
 /** Who am I (portal header + Accounts tab): owner flag, my branch, and for an admin their own link. */
+/** The browser decides what a team admin may do from the explicit is_team_admin flag (never from the role string): true only for a staff login that owns a team row. */
 export async function branchMe(db: any, scope: Scope, site: string, json: Json): Promise<Response> {
   if (scope.owner) {
     const own = (await db.from("branches").select("id,code").eq("kind", "owner").maybeSingle()).data;
     const pre = (await db.from("site_settings").select("value").eq("key", "reg_form_prefill").maybeSingle()).data?.value || null;
-    return json({ ok: true, owner: true, branch: own ? { id: own.id, name: "Owner", kind: "owner", link: regLink(site, own.code), form_link: formLink(pre, own.code) } : null });
+    return json({ ok: true, owner: true, is_team_admin: false, branch: own ? { id: own.id, name: "Owner", kind: "owner", link: regLink(site, own.code), form_link: formLink(pre, own.code) } : null });
   }
   if (scope.adminOf) {
     const b = (await db.from("branches").select("id,name,code").eq("id", scope.adminOf).maybeSingle()).data;
     const pre = (await db.from("site_settings").select("value").eq("key", "reg_form_prefill").maybeSingle()).data?.value || null;
-    return json({ ok: true, owner: false, admin: true, branch: b ? { id: b.id, name: b.name, kind: "admin", link: regLink(site, b.code), form_link: formLink(pre, b.code) } : null });
+    return json({ ok: true, owner: false, admin: true, is_team_admin: true, branch: b ? { id: b.id, name: b.name, kind: "admin", link: regLink(site, b.code), form_link: formLink(pre, b.code) } : null });
   }
-  return json({ ok: true, owner: false, admin: false, branch: scope.branch ? { id: scope.branch, name: scope.name || null } : null });
+  return json({ ok: true, owner: false, admin: false, is_team_admin: false, branch: scope.branch ? { id: scope.branch, name: scope.name || null } : null });
 }
 
 /** Owner actions on admins/branches. Returns null when the action is not one of these. */
@@ -281,7 +282,7 @@ export async function handleBranch(db: any, body: any, uid: string, scope: Scope
     const ld = (await db.from("registration_leads").select("id,name,enrollment_id").eq("id", lid).maybeSingle()).data;
     if (!ld) return json({ error: "Lead not found." }, 404);
     if (ld.enrollment_id) return json({ error: "This lead is already a student. Move the student instead." }, 409);
-    const up = await db.from("registration_leads").update({ branch_id: to }).eq("id", lid).select("id").maybeSingle();
+    const up = await db.from("registration_leads").update({ branch_id: to, assigned_at: new Date().toISOString(), assigned_by: uid }).eq("id", lid).select("id").maybeSingle();   // explicit owner assignment: the only thing a later Google Form registration (same email/phone, no code) may inherit
     if (up.error || !up.data) { logErr(a, uid, lid, up.error); return json({ error: "Could not save. Try again." }, 500); }
     await ctx.log(db, uid, null, "lead_assigned", `Website lead ${ld.name} given to ${tb.kind === "owner" ? "your team" : tb.name}`, { lead_id: lid, branch_id: to });
     return json({ ok: true });

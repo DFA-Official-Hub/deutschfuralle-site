@@ -137,7 +137,9 @@ function schedHtml(x,pays){var st=P.status(x.installment_plan,x.amount_paid,pays
  return '<ol class="adm-sched"'+T('sched')+'>'+st.map(function(s){var od=s.status!=='paid'&&s.due<t;return '<li><span class="adm-plan-no">'+E(s.no)+'</span><span class="adm-nw">'+E(pk(s.amount))+'</span><span class="adm-mut adm-nw">due '+E(d(s.due))+'</span><span class="adm-fee '+(s.status==='paid'?'ok':od?'od':'pp')+'">'+E(s.status==='paid'?'Paid'+(s.paid_on?' '+d(s.paid_on):''):s.status==='partial'?pk(s.left)+' open':od?'Overdue':'Due')+'</span></li>'}).join('')+'</ol>'}
 var ADM_KEYS=['view_students','see_contacts','edit_student_info','add_students','record_payments','open_payment_slips','discounts_refunds','batches','attendance','notes_tags','reminders','documents_emails','export','view_activity'];
 /* owner -> admins -> staff: {id,name,link,form_link} when this staff login is an admin of its own team, else null */
-async function teamMe(){try{var r=await DFA.invoke('admission',{action:'pro_me'});return r&&r.data&&r.data.ok&&r.data.admin&&r.data.branch?r.data.branch:null}catch(e){return null}}
+async function teamMe(){try{var r=await DFA.invoke('admission',{action:'pro_me'});return r&&r.data&&r.data.ok&&r.data.is_team_admin===true&&r.data.branch?Object.assign({is_team_admin:true},r.data.branch):null}catch(e){return null}}
+/* owner, or a team admin (explicit server flag is_team_admin, never the role string): may run the students they can see, within their own scope */
+function isFull(){return ROLE==='admin'||!!(TEAM&&TEAM.is_team_admin===true)}
 var TABS=[['db','Dashboard','dashboard'],['ad','Admins','admins',1],['en','Students','students'],['ld','Leads','leads'],['bt','Batches','batches'],['rm','Reminders','reminders'],['ac','Activity','activity'],['rv','Reviews','reviews'],['us','Accounts','accounts',1],['dq','Data check','data-check',1],['sc','Security','security',1],['st','Settings','settings',1]];
 async function loadCourses(){try{var c=JSON.parse(sessionStorage.getItem('dfa-adm-courses')||'null');if(c&&Date.now()-c.at<10*60e3&&Array.isArray(c.list)&&c.list.length){COURSES=c.list;sb.from('courses').select('*').order('duration_days').then(function(r){if(r.data&&r.data.length){COURSES=sortCourses(r.data);try{sessionStorage.setItem('dfa-adm-courses',JSON.stringify({at:Date.now(),list:COURSES}))}catch(e){}}});return}}catch(e){}
  COURSES=sortCourses((await sb.from('courses').select('*').order('duration_days')).data||[]);try{sessionStorage.setItem('dfa-adm-courses',JSON.stringify({at:Date.now(),list:COURSES}))}catch(e){}}
@@ -270,7 +272,7 @@ var ENRSEQ=0;
 /* QA2: one card = one function, so a single card can be redrawn in place (refreshOne) after tags, batch, certificate or TEST changes. */
 function cardHtml(x,PAYS){var pend=x.status==='pending';
   /* R6b: course and start date on a pending card are part of activation (admin-only): staff see the course as text, no date picker */
-  var PA=pend&&ROLE==='admin';
+  var PA=pend&&isFull();
   var crs=pend&&!PA?'<span class="adm-nw">'+E((COURSES.find(function(c){return c.code===x.course_code})||{}).name||x.course_label||'–')+'</span>':pend?'<select data-c'+T('coursePend')+' aria-label="Course">'+copts(x.course_code)+'</select>'+(x.course_label&&!x.course_code?'<span class="adm-mut adm-blk">Form: '+E(x.course_label)+'</span>':''):'<span class="adm-nw">'+E((COURSES.find(function(c){return c.code===x.course_code})||{}).name||x.course_label||'–')+'</span>';
   var L=[];if(hasDocs(x)&&!pend){L.push('<a class="adm-pill" target="_blank" rel="noopener" href="doc.html?id='+x.id+'&type=admission"'+T('formPill')+'>Admission form</a>');if(MONEY)L.push(DFA.receiptPills(x.id,PAYS[x.id],'adm-pill',x.invoice_no,x.installment_plan&&x.installment_plan.length))}
   if(x.receipt_url&&/^https:\/\/drive\.google\.com\/(open\?id=|file\/d\/|uc\?(export=\w+&)?id=)[\w-]{15,}/.test(x.receipt_url))L.push('<a class="adm-pill" href="'+E(x.receipt_url)+'" target="_blank" rel="noopener"'+T('proof')+'>Payment proof</a>');
@@ -300,7 +302,7 @@ function cardHtml(x,PAYS){var pend=x.status==='pending';
   var foot=x.status==='active'?'<footer class="adm-cf">'+bt('rev','Revoke','revoke','outline danger')+'</footer>':'';
   return '<article class="adm-card" data-id="'+x.id+'" data-stid="'+E(x.student_id||'')+'" data-seq="'+ENRSEQ+'" data-q=""'+E([x.full_name,x.email,x.phone,x.student_id,x.batch_code,x.invoice_no,x.certificate_no].join(' ').toLowerCase())+'">'+head+'<div class="adm-secs">'+
    sec('Student','secStudent',who,bt('info','Edit student details','info','outline'))+
-   ((!MONEY&&!pend)||(pend&&ROLE!=='admin')?'':sec(pend?'Payment':'Fees and payments',pend?'plan':'fee',feeBody,feeBtns,'adm-sec-fee'))+
+   ((!MONEY&&!pend)||(pend&&!isFull())?'':sec(pend?'Payment':'Fees and payments',pend?'plan':'fee',feeBody,feeBtns,'adm-sec-fee'))+
    (pend&&!L.length&&!x.docs_error&&!((x.jobs||[]).some(function(j){return j&&j.last_error}))?'':sec('Documents','docs',docBody,docBtns))+
    (pend?'':sec('Certificate','cert',row('Number',cert,'cert'),certBtns))+'</div>'+foot+'</article>'}
 function wireCards(B,rows,PAYS,filter){B.querySelectorAll('[data-plan]').forEach(function(p){var card=p.closest('.adm-card'),dd=p.closest('dd'),pw=dd.querySelector('[data-pw]'),cs=card.querySelector('[data-c]'),ss=card.querySelector('[data-s]'),ed=null;

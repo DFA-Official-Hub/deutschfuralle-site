@@ -399,7 +399,7 @@ const serveReq = withAudit(async (req) => {
       // owner -> admins: the admin link code (?a=..., carried by the form's prefilled "Referral code" question) picks the team;
       // a missing, unknown or switched-off code lands in the owner's Unassigned queue. Nothing about the admin is sent back.
       const bc = cleanCode(body.branch_code);
-      // no working code: the team of a recent website lead with the same email/phone (the same person), else Unassigned
+      // no working code: Unassigned, unless the owner explicitly gave a website lead of the same person (email/phone) to a team
       const brR = await db.rpc("branch_for_intake", { p_code: bc, p_email: email, p_phone: String(body.phone || body.mobile || "").slice(0, 30) || null });
       const branchId = Number(brR.data) > 0 ? Number(brR.data) : Number((await db.from("branches").select("id").eq("kind", "unassigned").maybeSingle()).data?.id) || null;
       const ins = await db.from("enrollments").upsert({ ...(branchId ? { branch_id: branchId } : {}), email, full_name: name || null, course_code: code, course_label: label, receipt_url: receipt, sheet_row: Number(body.sheet_row) > 1 ? Math.floor(Number(body.sheet_row)) : null, source: "form", source_ref: String(body.ref || "").slice(0, 120) || null, phone: (String(body.phone || body.mobile || "").trim().slice(0, 30) || null) }, { onConflict: "source_ref", ignoreDuplicates: true }).select("id,confirmation_sent_at,student_id,batch_code").maybeSingle();
