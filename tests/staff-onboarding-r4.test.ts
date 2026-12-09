@@ -3,6 +3,7 @@
 import { assert, assertEquals, assertFalse, assertMatch, assertStringIncludes } from "jsr:@std/assert@1";
 import { handlePro, setInviteMailer } from "../supabase/functions/admission/pro.ts";
 import { inviteLink, staffInviteMail, FIXED_ERR, INVITE_RESEND_MS } from "../supabase/functions/admission/prologic.ts";
+import { OWNER_SCOPE } from "../supabase/functions/admission/branch.ts";
 
 const src = (p: string) => Deno.readTextFileSync(new URL("../" + p, import.meta.url));
 type Call = { table: string; op: string; args: unknown[]; chain: [string, unknown[]][] };
@@ -27,7 +28,7 @@ function fakeDb(answer: (c: Call) => any, auth: Record<string, any> = {}, rpcs: 
   return { calls, authCalls, rpcCalls, order, from: builder, rpc, auth: { admin } };
 }
 const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: s });
-const ctx = { json, today: () => "2026-12-06" };
+const ctx = { json, today: () => "2026-12-06", scope: OWNER_SCOPE };   // these tests act as the owner: explicit owner scope (a missing scope is no access)
 const admin = { id: "admin-1" };
 const NEWID = "00000000-0000-0000-0000-0000000000bb";
 const TOKEN = "pkce_HASHED_TOKEN_abc123";

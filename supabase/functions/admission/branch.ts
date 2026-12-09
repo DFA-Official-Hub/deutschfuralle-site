@@ -29,10 +29,14 @@ export type Scope = {
   name?: string | null;           // branch name (admins see their own)
 };
 export const OWNER_SCOPE: Scope = { owner: true, branches: null, branch: null };
+/** Fail closed: when no scope was resolved (missing/undefined), the caller gets nothing. Owner is ONLY an explicitly resolved OWNER_SCOPE. */
+export const NO_ACCESS_SCOPE: Scope = { owner: false, branches: [], branch: null };
 
 /** x-dfa-branches header for the database guard (null = owner, no header). An empty scope sends "0", which matches nothing. */
-export function scopeHeader(scope: Scope): string | null {
-  if (scope.owner || scope.branches === null) return null;
+export function scopeHeader(scope: Scope | null | undefined): string | null {
+  if (!scope) return "0";   // missing scope: matches nothing (fail closed)
+  if (scope.owner) return null;
+  if (scope.branches === null) return "0";   // "all" without being the owner is not allowed
   return scope.branches.length ? scope.branches.join(",") : "0";
 }
 
@@ -115,7 +119,7 @@ export function branchNameOk(v: unknown): string | null { const s = String(v ?? 
  *  Owner: any staff member (admins are managed with the pro_admin_* actions, except resend, which passes adminTarget). */
 export async function teamGuard(db: any, scope: Scope | undefined, target: string, self: string, opts: { adminTarget?: boolean } = {}): Promise<{ status: number; body: Record<string, unknown> } | null> {
   if (!target) return null;   // the action itself answers "pick the account"
-  const s = scope || OWNER_SCOPE;
+  const s = scope || NO_ACCESS_SCOPE;
   const adm = (await db.from("branches").select("id,kind").eq("admin_user", target).maybeSingle()).data;
   if (opts.adminTarget) return s.owner && adm && adm.kind === "admin" ? null : { status: 404, body: { error: "Admin not found." } };
   if (adm) return { status: 400, body: { error: s.owner ? "This account is an admin. Use the Admins tab." : "That account is not in your team." } };

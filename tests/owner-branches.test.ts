@@ -1,7 +1,7 @@
 // deno test tests/owner-branches.test.ts — owner -> admins -> staff (migration 20261207090000_owner_admin_branches.sql, branch.ts).
 // The database side (RLS, header guard, triggers, reassign) is tested in tests/sql/owner-branches.test.sql.
 import { assert, assertEquals, assertFalse, assertMatch } from "jsr:@std/assert@1";
-import { branchMe, scopeDb, scopeHeader, resolveScope, teamGuard, actorNames, cleanCode, regLink, formLink, adminInviteMail, branchNameOk, OWNER_ONLY_ACTIONS, TEAM_ACTIONS, SCOPED_TABLES, OWNER_SCOPE, type Scope } from "../supabase/functions/admission/branch.ts";
+import { branchMe, scopeDb, scopeHeader, resolveScope, teamGuard, actorNames, cleanCode, regLink, formLink, adminInviteMail, branchNameOk, OWNER_ONLY_ACTIONS, TEAM_ACTIONS, SCOPED_TABLES, OWNER_SCOPE, NO_ACCESS_SCOPE, type Scope } from "../supabase/functions/admission/branch.ts";
 import { handlePro, setInviteMailer } from "../supabase/functions/admission/pro.ts";
 import { allowed, emptyPerms } from "../supabase/functions/admission/prologic.ts";
 
@@ -427,4 +427,29 @@ Deno.test("Google Form link: shown only when the prefill is saved AND the owner 
   assertEquals(await me([{ key: "reg_form_prefill", value: pre }, { key: "reg_form_sync_ready", value: "false" }]), null, "sync off: hidden");
   assertEquals(await me([{ key: "reg_form_sync_ready", value: "true" }]), null, "sync on but no prefill: hidden");
   assertEquals(await me([{ key: "reg_form_prefill", value: pre }, { key: "reg_form_sync_ready", value: "true" }]), pre + "abc1234567", "both: shown");
+});
+
+// ---- fail closed: a missing scope is never the owner ----
+Deno.test("fail closed: a missing/undefined scope is no access, never the owner (handlePro, teamGuard, scopeHeader)", async () => {
+  assertEquals(NO_ACCESS_SCOPE, { owner: false, branches: [], branch: null });
+  assertEquals(scopeHeader(undefined), "0"); assertEquals(scopeHeader(null), "0");
+  assertEquals(scopeHeader({ owner: false, branches: null, branch: null }), "0", "'all branches' without being the owner matches nothing");
+  assertEquals(scopeHeader(OWNER_SCOPE), null, "only the explicit owner scope runs without a header");
+  const noScope = { json, today: () => "2026-12-07" };
+  for (const act of ["pro_branches", "pro_role_set", "pro_remove", "pro_delete_test", "pro_mark_test", "pro_lead_assign", "pro_reg_form", "pro_reassign"]) {
+    const f = fakeDb(() => ({ data: { id: 5, role: "staff" }, error: null }));
+    const r = await handlePro(f, { action: act, id: 5, user_id: "x", reason: "TEST", confirm: "DELETE" }, { id: "adm" }, "admin", noScope);
+    assertEquals(r!.status, 403, act); assertMatch((await r!.json()).error, /Only the owner/);
+    assertFalse(f.calls.some((c) => ["update", "insert", "delete", "upsert"].includes(c.op)) || f.rpcs.length > 0, act + ": nothing changed");
+  }
+  // the TEST tick on add student is ignored without a scope
+  const f2 = fakeDb((c) => c.table === "courses" ? { data: { code: "a1-normal", name: "A1" } } : c.table === "enrollments" && c.op === "insert" ? { data: { id: 50, student_id: null, full_name: "TEST X" } } : { data: [], error: null });
+  const r2 = await (await handlePro(f2, { action: "pro_add_student", email: "t@test.local", full_name: "TEST X", course_code: "a1-normal", is_test: true }, { id: "a" }, "admin", noScope))!.json();
+  assertFalse(r2.is_test); assertFalse(f2.rpcs.some((x) => x.fn === "set_test_mark"));
+  // team guard without a scope: no owner powers over another team's staff
+  const tg = fakeDb((c) => c.table === "branches" ? { data: null } : c.table === "staff_permissions" ? { data: { user_id: "s1", branch_id: 12 } } : { data: null });
+  assertEquals((await teamGuard(tg, undefined, "s1", "adm"))?.status, 404);
+  // source: no default to OWNER_SCOPE anywhere
+  for (const p of ["supabase/functions/admission/pro.ts", "supabase/functions/admission/branch.ts", "supabase/functions/admission/index.ts"]) assertFalse(/\|\|\s*OWNER_SCOPE|\?\?\s*OWNER_SCOPE/.test(src(p)), p);
+  assertMatch(src("supabase/functions/admission/index.ts"), /if \(!scope\.owner && !hdr\) return json\(\{ error: "forbidden" \}, 403\);/);
 });

@@ -4,7 +4,7 @@ import { cleanRef, applyDiscount, undoDiscount, planDue, parseOffsets, offsetsEr
 import { method as payMethod, type Inst } from "./plan.ts";
 import { testConfirmOk, testConfirmWord, expectSidOk, actorLabel, activityKind, proofBytesOk, PROOF_MIN, adjustmentMail, inviteLink, staffInviteMail, FIXED_ERR, INVITE_RESEND_MS, inviteRotated, inviteWaitSeconds } from "./prologic.ts";
 import { SITE } from "./templates.ts";
-import { OWNER_ONLY_ACTIONS, TEAM_ACTIONS, OWNER_SCOPE, teamGuard, handleBranch, adminInviteMail, branchNameOk, actorNames, type Scope } from "./branch.ts";
+import { OWNER_ONLY_ACTIONS, TEAM_ACTIONS, NO_ACCESS_SCOPE, teamGuard, handleBranch, adminInviteMail, branchNameOk, actorNames, type Scope } from "./branch.ts";
 
 // scope: owner (all) or one admin's team (index.ts works it out); adminInvite: pro_admin_invite reuses the staff invite steps
 type Ctx = { json: (b: unknown, s?: number) => Response; today: () => string; pingSheets?: () => void; perms?: StaffPerms | null; scope?: Scope; adminInvite?: { branch: string } };
@@ -64,7 +64,7 @@ async function testIds(db: any): Promise<Set<number>> {
 export async function handlePro(db: any, body: any, user: { id: string; email?: string }, role: Role, ctx: Ctx): Promise<Response | null> {
   const { json } = ctx, a = String(body.action || ""), uid = user.id;
   const id = Number(body.id);
-  const scope = ctx.scope || OWNER_SCOPE;
+  const scope = ctx.scope || NO_ACCESS_SCOPE;   // fail closed: a missing scope is no access, never the owner
   // Owner -> admins -> staff: owner-only actions (index.ts refuses them too), and staff actions only on my own team
   if (OWNER_ONLY_ACTIONS.has(a) && !scope.owner) return json({ error: "Only the owner can do this." }, 403);
   if ((TEAM_ACTIONS.has(a) && !ctx.adminInvite) || a === "pro_admin_resend") {

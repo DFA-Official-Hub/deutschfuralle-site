@@ -681,7 +681,8 @@ const serveReq = withAudit(async (req) => {
       // Non-owner: every read/update/delete of a student table is limited to their team (scopeDb), and the database refuses any
       // write outside it (x-dfa-branches header guard). The owner may narrow the lists to one team (body.scope_branch).
       const hdr = scopeHeader(scope);
-      if (hdr) db = scopeDb(createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false }, global: { headers: { "x-dfa-branches": hdr } } }), scope.branches);
+      if (!scope.owner && !hdr) return json({ error: "forbidden" }, 403);   // fail closed: only an explicitly resolved owner scope runs unscoped
+      if (hdr) db = scopeDb(createClient(env("SUPABASE_URL"), env("SUPABASE_SERVICE_ROLE_KEY"), { auth: { persistSession: false }, global: { headers: { "x-dfa-branches": hdr } } }), hdr === "0" ? [] : scope.branches);
       else if (Number(body.scope_branch) > 0) db = scopeDb(db, [Math.floor(Number(body.scope_branch))]);
       if (hdr) {
         // a record id from another team is "not found" (same answer as a wrong id)
