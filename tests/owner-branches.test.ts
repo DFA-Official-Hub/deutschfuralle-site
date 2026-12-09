@@ -452,4 +452,6 @@ Deno.test("fail closed: a missing/undefined scope is no access, never the owner 
   // source: no default to OWNER_SCOPE anywhere
   for (const p of ["supabase/functions/admission/pro.ts", "supabase/functions/admission/branch.ts", "supabase/functions/admission/index.ts"]) assertFalse(/\|\|\s*OWNER_SCOPE|\?\?\s*OWNER_SCOPE/.test(src(p)), p);
   assertMatch(src("supabase/functions/admission/index.ts"), /if \(!scope\.owner && !hdr\) return json\(\{ error: "forbidden" \}, 403\);/);
+  // every handlePro call in index.ts passes the resolved scope
+  for (const m of src("supabase/functions/admission/index.ts").matchAll(/handlePro\([^;]*\);/g)) assertMatch(m[0], /\bscope \}\)/, m[0].slice(0, 80));
 });

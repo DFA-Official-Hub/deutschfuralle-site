@@ -840,7 +840,7 @@ const serveReq = withAudit(async (req) => {
       if (!row || !row.enrollment_id) return json({ error: "Email not found." }, 404);
       if (!plan || (plan.kind === "adjustment" && !plan.items.length)) return json({ error: "This email can't be sent again from here. Use Send documents on the student card." }, 400);
       let r: any;
-      if (plan.kind === "adjustment") r = await handlePro(db, { action: "pro_adjust_mail", id: row.enrollment_id, adjustment_id: Number(plan.items[0].slice(4)) }, u.user, role, { json, today: todayPk, pingSheets });
+      if (plan.kind === "adjustment") r = await handlePro(db, { action: "pro_adjust_mail", id: row.enrollment_id, adjustment_id: Number(plan.items[0].slice(4)) }, u.user, role, { json, today: todayPk, pingSheets, scope });
       else { const x: any = await resendDocs(db, row.enrollment_id, plan.items, u.user.id, plan.kind === "resend" ? undefined : plan.kind); r = json(x, x.code || 200); }
       if (r.status < 300) await logActivity(db, u.user.id, row.enrollment_id, "email_resent", `Email sent again (${row.kind}${(row.items || []).length ? ": " + (row.items || []).join(", ") : ""})`, { email_log_id: row.id });
       return r;
