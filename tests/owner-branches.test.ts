@@ -242,7 +242,9 @@ Deno.test("website form: ?a= code is carried (format-checked) to the leads funct
 
 Deno.test("permanent delete is owner only (pro_remove, pro_delete_test); revoke/refund/discount stay with admins per flag", () => {
   for (const a of ["pro_remove", "pro_delete_test", "pro_lead_assign"]) assert(OWNER_ONLY_ACTIONS.has(a), a);
-  for (const a of ["pro_revoke", "pro_restore", "pro_adjust", "pro_mark_test"]) assertFalse(OWNER_ONLY_ACTIONS.has(a), a);
+  for (const a of ["pro_revoke", "pro_restore", "pro_adjust"]) assertFalse(OWNER_ONLY_ACTIONS.has(a), a);
+  // B27-1: mark TEST and regenerate documents are owner only too
+  for (const a of ["pro_mark_test", "regen_docs"]) assert(OWNER_ONLY_ACTIONS.has(a), a);
 });
 
 Deno.test("staff invite by an admin never reveals whether the email already has a website login", async () => {
@@ -388,4 +390,41 @@ Deno.test("intake: no code or an unknown code is Unassigned; only a lead the OWN
   assert(OWNER_ONLY_ACTIONS.has("pro_lead_assign"));
   // leads function: the website lead itself never carries the marker
   assertFalse(/assigned_at/.test(src("supabase/functions/leads/index.ts")));
+});
+
+Deno.test("B27-1: a team admin gets 403 for pro_mark_test and regen_docs; the TEST tick on add student is ignored for them; the owner keeps both", async () => {
+  for (const act of ["pro_mark_test", "regen_docs"]) {
+    const f = fakeDb(() => ({ data: { id: 5, student_id: "S1", full_name: "TEST Stu" }, error: null }));
+    const r = await handlePro(f, { action: act, id: 5, confirm: "S1" }, { id: "adm" }, "admin", ctxFor(A));
+    assertEquals(r!.status, 403, act); assertMatch((await r!.json()).error, /Only the owner/);
+    assertFalse(f.calls.some((c) => c.op === "update" || c.op === "insert" || c.op === "delete") || f.rpcs.length > 0, act + ": nothing changed");
+  }
+  // the gate in index.ts refuses them before any handler runs (regen_docs is an index.ts action)
+  assertMatch(src("supabase/functions/admission/index.ts"), /if \(!scope\.owner && OWNER_ONLY_ACTIONS\.has\(String\(body\.action \|\| ""\)\)\) return json\(\{ error: "Only the owner can do this\." \}, 403\);/);
+  // the TEST tick on add: applied for the owner, ignored for a team admin
+  const LID = "22222222-2222-4222-8222-222222222222";
+  const add = async (scope: Scope) => {
+    const db = fakeDb((c) => {
+      if (c.table === "registration_leads" && c.op === "select") return { data: { id: LID, name: "TEST Lead", phone: "+923001234567", email: null, branch_id: 11, enrollment_id: null } };
+      if (c.table === "courses") return { data: { code: "a1-normal", name: "A1" } };
+      if (c.table === "enrollments" && c.op === "select") return { data: [] };
+      if (c.table === "enrollments" && c.op === "insert") return { data: { id: 77, student_id: null, full_name: "TEST Lead" }, error: null };
+      return { data: null, error: null };
+    });
+    const r = await handlePro(db, { action: "pro_add_student", lead_id: LID, email: "lead@example.com", course_code: "a1-normal", is_test: true }, { id: "u" }, "admin", ctxFor(scope));
+    assertEquals(r!.status, 200);
+    return db.rpcs.some((x) => x.fn === "set_test_mark");
+  };
+  assertEquals(await add(A), false, "team admin: the TEST tick is ignored");
+  assertEquals(await add(OWNER_SCOPE), true, "owner: the TEST tick is applied");
+});
+
+Deno.test("Google Form link: shown only when the prefill is saved AND the owner ticked that the sync script passes the code", async () => {
+  const pre = "https://docs.google.com/forms/d/e/1FAIpQLSxxxxxxxxxxxxxxxxxxxx/viewform?usp=pp_url&entry.123456=";
+  const mk = (rows: { key: string; value: string }[]) => fakeDb((c) => c.table === "branches" ? { data: { id: 11, name: "Lahore team", code: "abc1234567", kind: "admin" }, error: null } : c.table === "site_settings" ? { data: rows, error: null } : { data: null, error: null });
+  const me = async (rows: { key: string; value: string }[]) => (await (await branchMe(mk(rows), A, "https://x.test", json)).json()).branch.form_link;
+  assertEquals(await me([{ key: "reg_form_prefill", value: pre }]), null, "prefill saved, sync not confirmed: hidden");
+  assertEquals(await me([{ key: "reg_form_prefill", value: pre }, { key: "reg_form_sync_ready", value: "false" }]), null, "sync off: hidden");
+  assertEquals(await me([{ key: "reg_form_sync_ready", value: "true" }]), null, "sync on but no prefill: hidden");
+  assertEquals(await me([{ key: "reg_form_prefill", value: pre }, { key: "reg_form_sync_ready", value: "true" }]), pre + "abc1234567", "both: shown");
 });

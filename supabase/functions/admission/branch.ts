@@ -15,6 +15,8 @@ export const OWNER_ONLY_ACTIONS = new Set([
   "pro_reassign", "pro_reg_form", "pro_lead_assign",
   // permanently deleting students is the owner's alone (admins revoke; refunds/discounts stay per flag, scoped and logged)
   "pro_remove", "pro_delete_test",
+  // B27-1: marking a record TEST and rebuilding documents are the owner's too (team admins resolve to role admin, so the role check alone lets them through)
+  "pro_mark_test", "regen_docs",
 ]);
 /** Staff-management actions on one account (body.user_id): the target must be in the caller's own team. */
 export const TEAM_ACTIONS = new Set(["pro_staff_invite_resend", "pro_staff_perms", "pro_staff_disable"]);
@@ -89,6 +91,13 @@ export const PREFILL_RE = /^https:\/\/docs\.google\.com\/forms\/d\/e\/[A-Za-z0-9
 export function formLink(prefill: string | null | undefined, code: string | null | undefined): string | null {
   return prefill && PREFILL_RE.test(prefill) && code && CODE_RE.test(code) ? prefill + code : null;
 }
+/** The Google Form link is shown in the portal only when a prefill is saved AND the owner has ticked that the form's sync script
+ *  (tools/registration-branch-code.gs, onRegistration) passes branch_code. Saving the prefill alone is not enough: without the script
+ *  the code never reaches the site and the registration would land in Unassigned. Stored as site_settings 'reg_form_sync_ready' = 'true'. */
+export const FORM_SYNC_KEY = "reg_form_sync_ready";
+export function formLinkReady(prefill: string | null | undefined, syncReady: unknown): string | null {
+  return syncReady === "true" && prefill && PREFILL_RE.test(prefill) ? prefill : null;
+}
 export function adminInviteMail(name: string, link: string, site = "https://www.deutschfuralle.com", opts: { again?: boolean } = {}): { subject: string; text: string } {
   const first = String(name || "").replace(/[\r\n<>]/g, " ").trim().split(/\s+/)[0] || "there";
   if (opts.again) return {
@@ -162,15 +171,22 @@ export async function listLeads(db: any, scope: Scope, perms: StaffPerms | null 
 
 /** Who am I (portal header + Accounts tab): owner flag, my branch, and for an admin their own link. */
 /** The browser decides what a team admin may do from the explicit is_team_admin flag (never from the role string): true only for a staff login that owns a team row. */
+/** The saved prefill and whether the owner confirmed the sync script passes the code (both site_settings rows). */
+async function formSettings(db: any): Promise<{ pre: string | null; sync: boolean }> {
+  const rows = ((await db.from("site_settings").select("key,value").in("key", ["reg_form_prefill", FORM_SYNC_KEY])).data || []) as { key: string; value: string }[];
+  const get = (k: string) => rows.find((r) => r.key === k)?.value ?? null;
+  return { pre: get("reg_form_prefill"), sync: get(FORM_SYNC_KEY) === "true" };
+}
+
 export async function branchMe(db: any, scope: Scope, site: string, json: Json): Promise<Response> {
   if (scope.owner) {
     const own = (await db.from("branches").select("id,code").eq("kind", "owner").maybeSingle()).data;
-    const pre = (await db.from("site_settings").select("value").eq("key", "reg_form_prefill").maybeSingle()).data?.value || null;
+    const fs = await formSettings(db), pre = formLinkReady(fs.pre, fs.sync ? "true" : null);
     return json({ ok: true, owner: true, is_team_admin: false, branch: own ? { id: own.id, name: "Owner", kind: "owner", link: regLink(site, own.code), form_link: formLink(pre, own.code) } : null });
   }
   if (scope.adminOf) {
     const b = (await db.from("branches").select("id,name,code").eq("id", scope.adminOf).maybeSingle()).data;
-    const pre = (await db.from("site_settings").select("value").eq("key", "reg_form_prefill").maybeSingle()).data?.value || null;
+    const fs = await formSettings(db), pre = formLinkReady(fs.pre, fs.sync ? "true" : null);
     return json({ ok: true, owner: false, admin: true, is_team_admin: true, branch: b ? { id: b.id, name: b.name, kind: "admin", link: regLink(site, b.code), form_link: formLink(pre, b.code) } : null });
   }
   return json({ ok: true, owner: false, admin: false, is_team_admin: false, branch: scope.branch ? { id: scope.branch, name: scope.name || null } : null });
@@ -191,7 +207,7 @@ export async function handleBranch(db: any, body: any, uid: string, scope: Scope
       db.from("branches").select("id,kind,name,admin_user,code,disabled,created_at").order("id"),
       db.from("staff_permissions").select("user_id,branch_id"),
       db.from("enrollments").select("branch_id,status").limit(20000),
-      db.from("site_settings").select("value").eq("key", "reg_form_prefill").maybeSingle(),
+      formSettings(db),
       db.rpc("invite_pending_ids"),
     ]);
     if (brR.error) { logErr(a, uid, null, brR.error); return json({ error: "Could not load. Try again." }, 500); }
@@ -204,7 +220,7 @@ export async function handleBranch(db: any, body: any, uid: string, scope: Scope
     const prof = new Map<string, any>(((ids.length ? (await db.from("profiles").select("id,username,full_name,role").in("id", ids)).data : []) || []).map((p: any) => [p.id, p]));
     const pending = new Set<string>(((pendR?.data as unknown[]) || []).map((x) => String(x)));
     const sends = new Map<string, string>(pending.size ? ((((await db.from("staff_invite_sends").select("user_id,sent_at").in("user_id", [...pending])).data) || []) as any[]).map((x) => [String(x.user_id), String(x.sent_at)]) : []);
-    const pre = preR?.data?.value || null;
+    const pre = formLinkReady(preR?.pre, preR?.sync ? "true" : null);
     const rows = brs.map((b: any) => {
       const p = b.admin_user ? prof.get(b.admin_user) : null;
       return {
@@ -214,7 +230,7 @@ export async function handleBranch(db: any, body: any, uid: string, scope: Scope
         link: b.kind === "unassigned" ? null : regLink(ctx.site, b.code), form_link: b.kind === "unassigned" ? null : formLink(pre, b.code),
       };
     });
-    return json({ ok: true, rows, form_prefill: pre });
+    return json({ ok: true, rows, form_prefill: preR?.pre || null, form_sync_ready: !!preR?.sync });
   }
 
   const bid = Number(body.branch_id);
@@ -293,8 +309,12 @@ export async function handleBranch(db: any, body: any, uid: string, scope: Scope
     if (v && !PREFILL_RE.test(v)) return json({ error: "Paste the prefilled form link that ends with entry.NUMBER= (see the setup note)." }, 400);
     const r = v ? await db.from("site_settings").upsert({ key: "reg_form_prefill", value: v, updated_at: new Date().toISOString() }) : await db.from("site_settings").delete().eq("key", "reg_form_prefill");
     if (r.error) { logErr(a, uid, null, r.error); return json({ error: "Could not save. Try again." }, 500); }
-    await ctx.log(db, uid, null, "reg_form_prefill", v ? "Google Form link for admin codes saved" : "Google Form link for admin codes removed");
-    return json({ ok: true, form_prefill: v || null });
+    // the sync-ready tick: only an explicit true turns the Google Form links on (missing = off); removing the prefill also turns them off
+    const sync = body.sync_ready === true && !!v;
+    const r2 = sync ? await db.from("site_settings").upsert({ key: FORM_SYNC_KEY, value: "true", updated_at: new Date().toISOString() }) : await db.from("site_settings").delete().eq("key", FORM_SYNC_KEY);
+    if (r2.error) { logErr(a, uid, null, r2.error); return json({ error: "Could not save. Try again." }, 500); }
+    await ctx.log(db, uid, null, "reg_form_prefill", (v ? "Google Form link for admin codes saved" : "Google Form link for admin codes removed") + (sync ? "; sync script passes the code: yes" : "; sync script passes the code: no (Google Form links hidden)"));
+    return json({ ok: true, form_prefill: v || null, form_sync_ready: sync });
   }
   return json({ error: "unknown action" }, 400);
 }

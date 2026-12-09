@@ -6,7 +6,7 @@ const adm = read('assets/dfa-admin.js'), pro = read('assets/dfa-admin-pro.js'), 
 const seg = (s, a, b) => s.slice(s.indexOf(a), s.indexOf(b, s.indexOf(a) + 1));
 
 // 1. cache-bust
-assert.ok(html.includes('dfa-admin.js?v=65') && html.includes('dfa-admin-pro.js?v=22') && html.includes('dfa-admin-pro.css?v=10'), 'pins bumped');
+assert.ok(html.includes('dfa-admin.js?v=65') && html.includes('dfa-admin-pro.js?v=23') && html.includes('dfa-admin-pro.css?v=10'), 'pins bumped');
 // 2. Admins tab exists, owner only (4th field = admin only), and is wired to adminsTab
 assert.match(adm, /\['ad','Admins','admins',1\]/);
 assert.match(pro, /ad:adminsTab,ld:leadsTab\}/);
@@ -68,3 +68,14 @@ console.log('owner-branches-ui ok');
   assert.match(pro, /<b>Google Form link:<\/b> the registration goes straight into your student list/);
 }
 console.log('owner-branches-ui round 26: OK');
+
+// Round 27: link card says "you and the owner"; the Google Form link is shown only once the owner ticks that the sync script passes the code
+{
+  const pro = readFileSync(new URL('../assets/dfa-admin-pro.js', import.meta.url), 'utf8');
+  assert.match(pro, /only you and the owner see what comes in through them/);
+  assert.ok(!/nobody else sees what comes in through them/.test(pro));
+  assert.match(pro, /'\+\(t\.form_link\?'<b>Google Form link:<\/b>/);
+  assert.match(pro, /id="adsync"'\+\(d\.form_sync_ready\?' checked':''\)/);
+  assert.match(pro, /sync_ready:!!\(B\.querySelector\('#adsync'\)&&B\.querySelector\('#adsync'\)\.checked\)/);
+  console.log('owner-branches-ui round 27: OK');
+}

@@ -13,6 +13,8 @@ end $$;
 create or replace function pg_temp.check(ok boolean, msg text) returns void language plpgsql as $$ begin if not coalesce(ok, false) then raise exception 'FAIL: %', msg; end if; raise notice 'ok - %', msg; end $$;
 -- true when the statement fails (RLS / guard), false when it runs
 create or replace function pg_temp.fails(q text) returns boolean language plpgsql as $$ begin execute q; return false; exception when others then return true; end $$;
+-- the SQLSTATE of the error (null when the statement succeeds), so a test can tell WHICH rule refused it
+create or replace function pg_temp.errstate(q text) returns text language plpgsql as $$ begin execute q; return null; exception when others then return sqlstate; end $$;
 create or replace function pg_temp.n(q text) returns bigint language plpgsql as $$ declare r bigint; begin execute q into r; return r; end $$;
 
 reset role;
@@ -183,8 +185,13 @@ select pg_temp.check(pg_temp.fails(format('select public.enrollment_reassign(arr
 select pg_temp.check(not pg_temp.fails(format('insert into public.student_notes (enrollment_id, body) values (%s, %L)', (select id from public.enrollments where source_ref = 'br-ea'), 'svc A note')), 'function as admin A: writing to their own student works');
 select pg_temp.check(not pg_temp.fails($q$insert into public.enrollments (email, full_name, course_code, source_ref) values ('newa@test.local', 'TEST new A', 'a1-normal', 'br-newa')$q$), 'function as admin A: adding a student works');
 -- B32-1: an update can't pull another team's row into mine (old branch is checked too)
+select pg_temp.hdr(null);
+insert into public.batches (id, code, course_code, start_date, branch_id) overriding system value values (9103, 'TBRB-EMPTY', 'a1-normal', '2026-12-01', 9002);
+select pg_temp.hdr('9001');
 select pg_temp.check(pg_temp.fails($q$update public.enrollments set branch_id = 9001 where source_ref = 'br-eb'$q$), 'function as admin A: pulling a branch B student into A is refused');
 select pg_temp.check(pg_temp.fails($q$update public.batches set branch_id = 9001 where id = 9102$q$), 'function as admin A: pulling a branch B batch into A is refused');
+select pg_temp.check((select count(*) from public.enrollments where batch_id = 9103) = 0, 'batch 9103 of branch B is empty');
+select pg_temp.check(pg_temp.errstate($q$update public.batches set branch_id = 9001 where id = 9103$q$) = '42501', 'function as admin A: pulling an EMPTY branch B batch into A is refused by the old-team check (42501), not by the students-first rule');
 select pg_temp.check(pg_temp.fails($q$update public.staff_permissions set branch_id = 9001 where user_id = '00000000-0000-0000-0000-0000000f0005'$q$), 'function as admin A: pulling a branch B staff member into A is refused');
 select pg_temp.check(pg_temp.fails($q$insert into public.batches (id, code, course_code, start_date, branch_id) overriding system value values (9102, 'TBRB-1', 'a1-normal', '2026-12-01', 9001) on conflict (id) do update set branch_id = 9001$q$), 'function as admin A: an upsert naming branch A on a branch B batch is refused');
 select pg_temp.check(pg_temp.fails($q$delete from public.enrollments where source_ref = 'br-newa'$q$), 'function as admin A: permanently deleting even their own student is refused (owner only)');
@@ -330,7 +337,7 @@ delete from public.admin_activity where enrollment_id in (select id from public.
 delete from public.attendance where session_id in (9201, 9202) or session_id in (select id from public.class_sessions where batch_id in (9101, 9102));
 delete from public.class_sessions where batch_id in (9101, 9102) or id in (9201, 9202);
 delete from public.enrollments where source_ref like 'br-%';
-delete from public.batches where id in (9101, 9102) or code = 'TBRA-2';
+delete from public.batches where id in (9101, 9102, 9103) or code = 'TBRA-2';
 delete from public.admin_activity where branch_id in (9001, 9002);
 delete from public.email_log where branch_id in (9001, 9002);
 delete from public.staff_permissions where user_id::text like '00000000-0000-0000-0000-0000000f%';

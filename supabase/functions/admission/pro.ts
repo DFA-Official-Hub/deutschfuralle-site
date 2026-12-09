@@ -257,7 +257,7 @@ export async function handlePro(db: any, body: any, user: { id: string; email?: 
     if (lead) { const lu = await db.from("registration_leads").update({ enrollment_id: ins.data.id }).eq("id", lead.id); if (lu.error) logErr(a, uid, lead.id, lu.error); }
     await logActivity(db, uid, ins.data.id, "student_added", `Added ${ins.data.full_name} as pending (${c.code}, ${lead ? "from a website lead" : v.row!.source})`);
     let is_test = false;
-    if (body.is_test === true && role === "admin") {
+    if (body.is_test === true && scope.owner) {   // B27-1: the TEST tick on add is the owner's alone
       // the creator ticked "TEST record" in the same form, so this is the confirmation; still one audit row
       const t = await db.rpc("set_test_mark", { p_enr: ins.data.id, p_on: true, p_actor: uid, p_reason: "ticked when the record was added" });
       is_test = !t.error;

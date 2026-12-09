@@ -33,5 +33,5 @@ assert.doesNotMatch(ADM, /[^.\w]addEventListener\('hashchange'/, 'no bare hashch
 // (3) pending card, non-admin: course as plain text, no start-date picker (both are activation, which is admin-only)
 assert.match(ADM, /var PA=pend&&isFull\(\);\n\s*var crs=pend&&!PA\?'<span class="adm-nw">'\+E\(/);
 assert.match(ADM, /var acc=pend&&!PA\?'':pend\?'<label class="adm-mut adm-nw">Start <input type="date" data-s/);
-assert.ok(HTML.includes('dfa-admin-pro.js?v=22') && HTML.includes('dfa-admin.js?v=65'), 'cache-bust bumped');
+assert.ok(HTML.includes('dfa-admin-pro.js?v=23') && HTML.includes('dfa-admin.js?v=65'), 'cache-bust bumped');
 console.log('staff-qa-r6b-ui.test.mjs: OK');

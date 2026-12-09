@@ -166,6 +166,6 @@ Deno.test("QA2-8: a TEST tick on Add student is honoured for admins only, with o
   const r = await (await handlePro(db, body, { id: "a" }, "admin", ctx))!.json();
   assert(r.ok && r.is_test); assertEquals(db.calls.filter((c) => c.table === "rpc:set_test_mark").length, 1);
   const db2 = fakeDb((c) => c.table === "courses" ? { data: { code: "a1-normal", name: "A1" } } : c.table === "enrollments" && c.op === "insert" ? { data: { id: 51, student_id: null, full_name: "TEST Ali" } } : { data: [] });
-  const r2 = await (await handlePro(db2, body, { id: "s" }, "staff", ctx))!.json();
+  const r2 = await (await handlePro(db2, body, { id: "s" }, "staff", { ...ctx, scope: { owner: false, branches: [11], branch: 11 } }))!.json();   // B27-1: a real staff/team-admin request always carries its (non-owner) scope
   assertFalse(r2.is_test); assertFalse(db2.calls.some((c) => c.op === "rpc"));
 });
